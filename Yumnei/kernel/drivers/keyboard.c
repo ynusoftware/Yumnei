@@ -6,12 +6,19 @@
 #define PS2_DATA        0x60u
 #define PS2_STATUS      0x64u
 #define KEYBOARD_BUFFER_SIZE 128u
+#define KEY_UP 0x100
+#define KEY_DOWN 0x101
+#define KEY_LEFT 0x102
+#define KEY_RIGHT 0x103
+#define KEY_HOME 0x104
+#define KEY_END 0x105
+#define KEY_DELETE 0x106
 
 static u8 shift_state;
 static bool caps_lock;
 static bool extended_scancode;
 static u8 pause_bytes_remaining;
-static volatile char keyboard_buffer[KEYBOARD_BUFFER_SIZE];
+static volatile int keyboard_buffer[KEYBOARD_BUFFER_SIZE];
 static volatile u32 keyboard_buffer_head;
 static volatile u32 keyboard_buffer_tail;
 
@@ -97,12 +104,12 @@ static int keyboard_dequeue(void)
         return -1;
     }
 
-    char c = keyboard_buffer[keyboard_buffer_tail];
+    int c = keyboard_buffer[keyboard_buffer_tail];
     keyboard_buffer_tail = (keyboard_buffer_tail + 1u) % KEYBOARD_BUFFER_SIZE;
     return (unsigned char)c;
 }
 
-static void keyboard_enqueue(char c)
+static void keyboard_enqueue(int c)
 {
     u32 next_head = (keyboard_buffer_head + 1u) % KEYBOARD_BUFFER_SIZE;
     if (next_head != keyboard_buffer_tail) {
@@ -116,7 +123,20 @@ static int ps2_translate_scancode(u8 scancode)
     if (pause_bytes_remaining) { --pause_bytes_remaining; return -1; }
     if (scancode == 0xE1u) { pause_bytes_remaining = 5u; extended_scancode = false; return -1; }
     if (scancode == 0xE0u) { extended_scancode = true; return -1; }
-    if (extended_scancode) { extended_scancode = false; return -1; }
+    if (extended_scancode) {
+        extended_scancode = false;
+        if (scancode & 0x80u) return -1;
+        switch (scancode) {
+            case 0x48u: return KEY_UP;
+            case 0x50u: return KEY_DOWN;
+            case 0x4Bu: return KEY_LEFT;
+            case 0x4Du: return KEY_RIGHT;
+            case 0x47u: return KEY_HOME;
+            case 0x4Fu: return KEY_END;
+            case 0x53u: return KEY_DELETE;
+            default: return -1;
+        }
+    }
     if (scancode == 0x2Au) { shift_state |= 1u; return -1; }
     if (scancode == 0x36u) { shift_state |= 2u; return -1; }
     if (scancode == 0xAAu) { shift_state &= (u8)~1u; return -1; }
@@ -223,10 +243,14 @@ static int keyboard_poll_scancode(void) {
     if (status & 0x20u) return -1;
     return ps2_translate_scancode(code);
 }
-int keyboard_poll_char(void) {
+int keyboard_poll_key(void) {
     int queued = keyboard_dequeue();
     if (queued >= 0) return queued;
     return keyboard_poll_scancode();
+}
+int keyboard_poll_char(void) {
+    int key = keyboard_poll_key();
+    return (key >= 0 && key < 256) ? key : -1;
 }
 char keyboard_getchar(void) {
     for (;;) { int c = keyboard_poll_char(); if (c >= 0) return (char)c; __asm__ volatile("pause"); }
