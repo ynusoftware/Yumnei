@@ -397,6 +397,7 @@ static void shell_help(void){
     console_write("  cd <path>             change directory\n");
     console_write("  pwd                   print current directory\n");
     console_write("  cat <file>            print a text file\n");
+    console_write("  wrtf <file>           append to an existing text file (Ctrl+O save, Ctrl+X exit)\n");
     console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
     console_write("  ypt [status|db|help]   inspect package manager state\n");
     console_write("  raex <command>         privileged command frontend (fails closed)\n");
