@@ -424,14 +424,33 @@ static void shell_lsf(const char *path)
 
     uint32_t line_number = 1u;
     size_t start = 0;
-    for (size_t i = 0; i <= size; ++i) {
-        if (i == size || yex_file[i] == '\\n') {
-            console_u32(line_number++);
-            console_write("  ");
-            if (i > start) yn_console_write((const char *)yex_file + start, i - start);
-            console_write("\\n");
+    for (size_t i = 0; i < size; ++i) {
+        if (yex_file[i] == '\\n') {
+            size_t line_length = i - start;
+            if (line_length != 0u) {
+                uint32_t digits = 1u;
+                for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
+                for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
+                    console_write_char(' ');
+                console_u32(line_number++);
+                console_write_char('\\t');
+                yn_console_write((const char *)yex_file + start, line_length);
+            } else {
+                console_write("      ");
+            }
+            console_write_char('\\n');
             start = i + 1u;
         }
+    }
+    if (start < size) {
+        uint32_t digits = 1u;
+        for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
+        for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
+            console_write_char(' ');
+        console_u32(line_number);
+        console_write_char('\\t');
+        yn_console_write((const char *)yex_file + start, size - start);
+        console_write_char('\\n');
     }
 }
 
