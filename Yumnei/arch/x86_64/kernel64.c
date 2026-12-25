@@ -126,6 +126,92 @@ static int read_console_line(const char *prompt,char *buffer,size_t capacity)
     }
 }
 
+#define SHELL_HISTORY_COUNT 8u
+static char shell_history[SHELL_HISTORY_COUNT][SHELL_LINE_MAX];
+static size_t shell_history_count;
+static size_t shell_history_next;
+
+static void shell_redraw_line(const char *prompt, const char *line, size_t old_length)
+{
+    while (old_length--) console_write("\\b \\b");
+    console_write(prompt);
+    console_write(line);
+}
+
+static int read_shell_line(const char *prompt, char *buffer, size_t capacity)
+{
+    if (!buffer || capacity < 2u) return -1;
+    console_write(prompt);
+    size_t length = 0;
+    size_t history_cursor = shell_history_count;
+    char draft[SHELL_LINE_MAX];
+    draft[0] = 0;
+    for (;;) {
+        int key = keyboard_poll_key();
+        if (key < 0) { __asm__ volatile("pause"); continue; }
+        if (key == 13 || key == 10) {
+            console_write("\\n");
+            buffer[length] = 0;
+            if (length) {
+                size_t previous = (shell_history_next + SHELL_HISTORY_COUNT - 1u) % SHELL_HISTORY_COUNT;
+                if (!shell_history_count || strcmp(shell_history[previous], buffer) != 0) {
+                    memcpy(shell_history[shell_history_next], buffer, length + 1u);
+                    shell_history_next = (shell_history_next + 1u) % SHELL_HISTORY_COUNT;
+                    if (shell_history_count < SHELL_HISTORY_COUNT) shell_history_count++;
+                }
+            }
+            return (int)length;
+        }
+        if (key == KEY_UP || key == KEY_DOWN) {
+            if (key == KEY_UP) {
+                if (history_cursor > 0u) history_cursor--;
+                else continue;
+                if (history_cursor == shell_history_count - 1u && shell_history_count == SHELL_HISTORY_COUNT) {
+                    /* Ring traversal below computes the physical slot. */
+                }
+                size_t oldest = (shell_history_next + SHELL_HISTORY_COUNT - shell_history_count) % SHELL_HISTORY_COUNT;
+                size_t slot = (oldest + history_cursor) % SHELL_HISTORY_COUNT;
+                size_t old = length;
+                memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
+                length = strlen(buffer);
+                shell_redraw_line(prompt, buffer, old);
+            } else {
+                if (history_cursor < shell_history_count) {
+                    history_cursor++;
+                    size_t old = length;
+                    if (history_cursor == shell_history_count) {
+                        memcpy(buffer, draft, strlen(draft) + 1u);
+                    } else {
+                        size_t oldest = (shell_history_next + SHELL_HISTORY_COUNT - shell_history_count) % SHELL_HISTORY_COUNT;
+                        size_t slot = (oldest + history_cursor) % SHELL_HISTORY_COUNT;
+                        memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
+                    }
+                    length = strlen(buffer);
+                    shell_redraw_line(prompt, buffer, old);
+                }
+            }
+            continue;
+        }
+        if (key == 8 || key == 127) {
+            if (length) {
+                --length;
+                buffer[length] = 0;
+                console_write("\\b \\b");
+            }
+            continue;
+        }
+        if (key >= 32 && key < 127 && length < capacity - 1u) {
+            if (history_cursor == shell_history_count) {
+                memcpy(draft, buffer, length);
+                draft[length] = 0;
+            }
+            buffer[length++] = (char)key;
+            buffer[length] = 0;
+            console_write_char((char)key);
+        }
+    }
+}
+
 static int account_exists(const char *username)
 {
     size_t size=0;
@@ -357,7 +443,7 @@ static void shell_loop(void)
         if(user_len>31u)user_len=31u;
         memcpy(prompt,logged_in_user,user_len);
         memcpy(prompt+user_len,"$user: ",8u);
-        (void)read_console_line(prompt,line,sizeof(line));
+        (void)read_shell_line(prompt,line,sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
         if (!string_equal_ci(argv[0], "help")) {
