@@ -170,7 +170,7 @@ void keyboard_irq_handler(void)
     if ((status & 0x20u) == 0) {
         int c = ps2_translate_scancode(scancode);
         if (c >= 0) {
-            keyboard_enqueue((char)c);
+            keyboard_enqueue(c);
         }
     }
 }
