@@ -181,7 +181,6 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
                 memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
             }
             length = strlen(buffer);
-            console_write(prompt);
             console_write(buffer);
             continue;
         }
