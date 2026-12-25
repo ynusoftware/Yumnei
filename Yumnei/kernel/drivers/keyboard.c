@@ -8,6 +8,7 @@
 #define KEYBOARD_BUFFER_SIZE 128u
 
 static u8 shift_state;
+static bool ctrl_state;
 static bool caps_lock;
 static bool extended_scancode;
 static u8 pause_bytes_remaining;
@@ -125,6 +126,8 @@ static int ps2_translate_scancode(u8 scancode)
             default: return -1;
         }
     }
+    if (scancode == 0x1Du) { ctrl_state = true; return -1; }
+    if (scancode == 0x9Du) { ctrl_state = false; return -1; }
     if (scancode == 0x2Au) { shift_state |= 1u; return -1; }
     if (scancode == 0x36u) { shift_state |= 2u; return -1; }
     if (scancode == 0xAAu) { shift_state &= (u8)~1u; return -1; }
@@ -138,11 +141,14 @@ static int ps2_translate_scancode(u8 scancode)
     } else if (shifted && shifted_scancode_map[scancode]) {
         c = shifted_scancode_map[scancode];
     }
+    if (ctrl_state && c >= 'a' && c <= 'z') return c - 'a' + 1;
+    if (ctrl_state && c >= 'A' && c <= 'Z') return c - 'A' + 1;
     return c ? (unsigned char)c : -1;
 }
 void keyboard_init(void)
 {
     shift_state = 0;
+    ctrl_state = false;
     caps_lock = false;
     extended_scancode = false;
     pause_bytes_remaining = 0;
