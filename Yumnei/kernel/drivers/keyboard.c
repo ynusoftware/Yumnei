@@ -123,6 +123,11 @@ static int ps2_translate_scancode(u8 scancode)
         switch (scancode) {
             case 0x48u: return KEY_UP;
             case 0x50u: return KEY_DOWN;
+            case 0x4Bu: return KEY_LEFT;
+            case 0x4Du: return KEY_RIGHT;
+            case 0x47u: return KEY_HOME;
+            case 0x4Fu: return KEY_END;
+            case 0x53u: return KEY_DELETE;
             default: return -1;
         }
     }
