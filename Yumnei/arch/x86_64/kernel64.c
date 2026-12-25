@@ -126,6 +126,83 @@ static int read_console_line(const char *prompt,char *buffer,size_t capacity)
     }
 }
 
+#define SHELL_HISTORY_COUNT 16u
+static char shell_history[SHELL_HISTORY_COUNT][SHELL_LINE_MAX];
+static size_t shell_history_count;
+static size_t shell_history_next;
+
+static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
+{
+    if (!buffer || capacity < 2u) return -1;
+    console_write(prompt);
+    size_t length = 0;
+    size_t history_pos = shell_history_count;
+    char draft[SHELL_LINE_MAX] = {0};
+
+    for (;;) {
+        int key = keyboard_poll_key();
+        if (key < 0) { __asm__ volatile("pause"); continue; }
+
+        if (key == '\n' || key == '\r') {
+            console_write_char('\n');
+            buffer[length] = 0;
+            if (length != 0u) {
+                size_t newest = (shell_history_next + SHELL_HISTORY_COUNT - 1u) % SHELL_HISTORY_COUNT;
+                if (shell_history_count == 0u || strcmp(shell_history[newest], buffer) != 0) {
+                    size_t copy = length < SHELL_LINE_MAX - 1u ? length : SHELL_LINE_MAX - 1u;
+                    memcpy(shell_history[shell_history_next], buffer, copy);
+                    shell_history[shell_history_next][copy] = 0;
+                    shell_history_next = (shell_history_next + 1u) % SHELL_HISTORY_COUNT;
+                    if (shell_history_count < SHELL_HISTORY_COUNT) ++shell_history_count;
+                }
+            }
+            return (int)length;
+        }
+
+        if (key == KEY_UP || key == KEY_DOWN) {
+            if (key == KEY_UP) {
+                if (history_pos == 0u || shell_history_count == 0u) continue;
+                if (history_pos == shell_history_count) {
+                    memcpy(draft, buffer, length + 1u);
+                }
+                --history_pos;
+            } else {
+                if (history_pos >= shell_history_count) continue;
+                ++history_pos;
+            }
+
+            size_t old_length = length;
+            for (size_t i = 0; i < old_length; ++i) console_write("\b \b");
+            if (history_pos == shell_history_count) {
+                memcpy(buffer, draft, strlen(draft) + 1u);
+            } else {
+                size_t oldest = (shell_history_next + SHELL_HISTORY_COUNT - shell_history_count) % SHELL_HISTORY_COUNT;
+                size_t slot = (oldest + history_pos) % SHELL_HISTORY_COUNT;
+                memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
+            }
+            length = strlen(buffer);
+            console_write(prompt);
+            console_write(buffer);
+            continue;
+        }
+
+        if (key == 8 || key == 127) {
+            if (length != 0u) {
+                --length;
+                buffer[length] = 0;
+                console_write("\b \b");
+            }
+            continue;
+        }
+
+        if (key >= 32 && key < 127 && length < capacity - 1u) {
+            buffer[length++] = (char)key;
+            buffer[length] = 0;
+            console_write_char((char)key);
+        }
+    }
+}
+
 static int account_exists(const char *username)
 {
     size_t size=0;
@@ -357,7 +434,7 @@ static void shell_loop(void)
         if(user_len>31u)user_len=31u;
         memcpy(prompt,logged_in_user,user_len);
         memcpy(prompt+user_len,"$user: ",8u);
-        (void)read_console_line(prompt,line,sizeof(line));
+        (void)read_shell_command(prompt,line,sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
         if (!string_equal_ci(argv[0], "help")) {
