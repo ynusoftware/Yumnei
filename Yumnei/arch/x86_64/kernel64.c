@@ -126,6 +126,82 @@ static int read_console_line(const char *prompt,char *buffer,size_t capacity)
     }
 }
 
+#define SHELL_HISTORY_COUNT 16u
+static char shell_history[SHELL_HISTORY_COUNT][SHELL_LINE_MAX];
+static size_t shell_history_count;
+static size_t shell_history_next;
+
+static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
+{
+    if (!buffer || capacity < 2u) return -1;
+    console_write(prompt);
+    size_t length = 0;
+    size_t history_pos = shell_history_count;
+    char draft[SHELL_LINE_MAX] = {0};
+
+    for (;;) {
+        int key = keyboard_poll_key();
+        if (key < 0) { __asm__ volatile("pause"); continue; }
+
+        if (key == '\n' || key == '\r') {
+            console_write_char('\n');
+            buffer[length] = 0;
+            if (length != 0u) {
+                size_t newest = (shell_history_next + SHELL_HISTORY_COUNT - 1u) % SHELL_HISTORY_COUNT;
+                if (shell_history_count == 0u || strcmp(shell_history[newest], buffer) != 0) {
+                    size_t copy = length < SHELL_LINE_MAX - 1u ? length : SHELL_LINE_MAX - 1u;
+                    memcpy(shell_history[shell_history_next], buffer, copy);
+                    shell_history[shell_history_next][copy] = 0;
+                    shell_history_next = (shell_history_next + 1u) % SHELL_HISTORY_COUNT;
+                    if (shell_history_count < SHELL_HISTORY_COUNT) ++shell_history_count;
+                }
+            }
+            return (int)length;
+        }
+
+        if (key == KEY_UP || key == KEY_DOWN) {
+            if (key == KEY_UP) {
+                if (history_pos == 0u || shell_history_count == 0u) continue;
+                if (history_pos == shell_history_count) {
+                    memcpy(draft, buffer, length + 1u);
+                }
+                --history_pos;
+            } else {
+                if (history_pos >= shell_history_count) continue;
+                ++history_pos;
+            }
+
+            size_t old_length = length;
+            for (size_t i = 0; i < old_length; ++i) console_write("\b \b");
+            if (history_pos == shell_history_count) {
+                memcpy(buffer, draft, strlen(draft) + 1u);
+            } else {
+                size_t oldest = (shell_history_next + SHELL_HISTORY_COUNT - shell_history_count) % SHELL_HISTORY_COUNT;
+                size_t slot = (oldest + history_pos) % SHELL_HISTORY_COUNT;
+                memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
+            }
+            length = strlen(buffer);
+            console_write(buffer);
+            continue;
+        }
+
+        if (key == 8 || key == 127) {
+            if (length != 0u) {
+                --length;
+                buffer[length] = 0;
+                console_write("\b \b");
+            }
+            continue;
+        }
+
+        if (key >= 32 && key < 127 && length < capacity - 1u) {
+            buffer[length++] = (char)key;
+            buffer[length] = 0;
+            console_write_char((char)key);
+        }
+    }
+}
+
 static int account_exists(const char *username)
 {
     size_t size=0;
@@ -338,6 +414,46 @@ static void shell_cat(const char *path){
     size_t size=0;if(yn_rootfs_read(path,yex_file,sizeof(yex_file),&size)!=0){console_write("cat: file not found or too large\n");return;}
     yn_console_write((const char *)yex_file,size);if(!size||yex_file[size-1]!='\n')console_write("\n");
 }
+static void shell_lsf(const char *path)
+{
+    size_t size = 0;
+    if (yn_rootfs_read(path, yex_file, sizeof(yex_file), &size) != 0) {
+        console_write("lsf: cannot read file\\n");
+        return;
+    }
+
+    uint32_t line_number = 1u;
+    size_t start = 0;
+    for (size_t i = 0; i < size; ++i) {
+        if (yex_file[i] == '\\n') {
+            size_t line_length = i - start;
+            if (line_length != 0u) {
+                uint32_t digits = 1u;
+                for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
+                for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
+                    console_write_char(' ');
+                console_u32(line_number++);
+                console_write_char('\\t');
+                yn_console_write((const char *)yex_file + start, line_length);
+            } else {
+                console_write("      ");
+            }
+            console_write_char('\\n');
+            start = i + 1u;
+        }
+    }
+    if (start < size) {
+        uint32_t digits = 1u;
+        for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
+        for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
+            console_write_char(' ');
+        console_u32(line_number);
+        console_write_char('\\t');
+        yn_console_write((const char *)yex_file + start, size - start);
+        console_write_char('\\n');
+    }
+}
+
 static void shell_echo(char **argv,int argc){
     for(int i=1;i<argc;i++){if(i>1)console_write_char(' ');console_write(argv[i]);}
     console_write("\n");
@@ -357,7 +473,7 @@ static void shell_loop(void)
         if(user_len>31u)user_len=31u;
         memcpy(prompt,logged_in_user,user_len);
         memcpy(prompt+user_len,"$user: ",8u);
-        (void)read_console_line(prompt,line,sizeof(line));
+        (void)read_shell_command(prompt,line,sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
         if (!string_equal_ci(argv[0], "help")) {
@@ -374,6 +490,9 @@ static void shell_loop(void)
         } else if (!string_equal_ci(argv[0], "cat")) {
             if (argc != 2) console_write("Usage: cat <file>\n");
             else shell_cat(argv[1]);
+        } else if (!string_equal_ci(argv[0], "lsf")) {
+            if (argc != 2) console_write("Usage: lsf <file>\\n");
+            else shell_lsf(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "ypt")) {

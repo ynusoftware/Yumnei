@@ -5,6 +5,9 @@
 
 void keyboard_init(void);
 void keyboard_irq_handler(void);
+
+enum { KEY_UP = 0x100, KEY_DOWN = 0x101 };
+int keyboard_poll_key(void);
 char kernel_get_char(void);
 void kernel_read_line(char *dest_buf, uint32_t max_len);
 
