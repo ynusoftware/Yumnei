@@ -38,7 +38,7 @@ FILES = {
         "# V2.1 startup contract; requires the native init/process/TTY runtime.\n"
         "init=/exf/init\n"
         "shell=/exf/sh\n"
-        "login_prompt=root$user:\\s\n"
+        "login_prompt=user:\\s\n"
     ),
     "home/root/.profile": (
         "# Yumnei root profile\n"
