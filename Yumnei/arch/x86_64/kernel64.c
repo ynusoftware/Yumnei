@@ -414,6 +414,27 @@ static void shell_cat(const char *path){
     size_t size=0;if(yn_rootfs_read(path,yex_file,sizeof(yex_file),&size)!=0){console_write("cat: file not found or too large\n");return;}
     yn_console_write((const char *)yex_file,size);if(!size||yex_file[size-1]!='\n')console_write("\n");
 }
+static void shell_lsf(const char *path)
+{
+    size_t size = 0;
+    if (yn_rootfs_read(path, yex_file, sizeof(yex_file), &size) != 0) {
+        console_write("lsf: cannot read file\\n");
+        return;
+    }
+
+    uint32_t line_number = 1u;
+    size_t start = 0;
+    for (size_t i = 0; i <= size; ++i) {
+        if (i == size || yex_file[i] == '\\n') {
+            console_u32(line_number++);
+            console_write("  ");
+            if (i > start) yn_console_write((const char *)yex_file + start, i - start);
+            console_write("\\n");
+            start = i + 1u;
+        }
+    }
+}
+
 static void shell_echo(char **argv,int argc){
     for(int i=1;i<argc;i++){if(i>1)console_write_char(' ');console_write(argv[i]);}
     console_write("\n");
@@ -450,6 +471,9 @@ static void shell_loop(void)
         } else if (!string_equal_ci(argv[0], "cat")) {
             if (argc != 2) console_write("Usage: cat <file>\n");
             else shell_cat(argv[1]);
+        } else if (!string_equal_ci(argv[0], "lsf")) {
+            if (argc != 2) console_write("Usage: lsf <file>\\n");
+            else shell_lsf(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "ypt")) {
