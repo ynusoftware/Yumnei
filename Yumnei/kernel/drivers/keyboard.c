@@ -100,7 +100,7 @@ static int keyboard_dequeue(void)
 
     int c = keyboard_buffer[keyboard_buffer_tail];
     keyboard_buffer_tail = (keyboard_buffer_tail + 1u) % KEYBOARD_BUFFER_SIZE;
-    return (unsigned char)c;
+    return c;
 }
 
 static void keyboard_enqueue(int c)
