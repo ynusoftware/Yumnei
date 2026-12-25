@@ -72,7 +72,10 @@ test-edfl:
 test-raex:
 	$(MAKE) -C kernel/security test
 
-test: test-ypt test-edfl test-raex
+test-ext2:
+	$(MAKE) -C kernel/fs test
+
+test: test-ypt test-edfl test-raex test-ext2
 
 clean:
 	rm -rf $(BUILD_DIR) build-x86_64 build-i686 krnl.elf yumnei.iso yumnei-i686.iso yumnei-hdd.img
