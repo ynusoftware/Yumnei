@@ -1,5 +1,5 @@
 CC ?= gcc
-LD ?= ld
+LD = ld.lld
 PYTHON ?= python3
 BUILD_DIR := build-x86_64
 OUT := $(BUILD_DIR)/yumnei-x86_64.elf
