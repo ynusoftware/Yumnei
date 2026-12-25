@@ -106,6 +106,72 @@ static int parse_multiboot2_memory_map(uint32_t address){
 }
 
 static uint8_t yex_file[YEX_FILE_MAX] __attribute__((aligned(16)));
+static char logged_in_user[32];
+
+static int read_console_line(const char *prompt,char *buffer,size_t capacity)
+{
+    if(!buffer||capacity<2u)return -1;
+    console_write(prompt);
+    size_t pos=0;
+    for(;;){
+        char ch=keyboard_read_char();
+        if(ch==13||ch==10){console_write_char(10);buffer[pos]=0;return (int)pos;}
+        if(ch==8||(uint8_t)ch==0x7fu){
+            if(pos){--pos;console_write("\b \b");}
+            continue;
+        }
+        if((uint8_t)ch>=32u&&(uint8_t)ch<127u&&pos<capacity-1u){
+            buffer[pos++]=ch;console_write_char(ch);
+        }
+    }
+}
+
+static int account_exists(const char *username)
+{
+    size_t size=0;
+    if(!username||!*username||
+       yn_rootfs_read("/etc/passwd",yex_file,sizeof(yex_file)-1u,&size)!=0)
+        return 0;
+    yex_file[size]=0;
+    const char *line=(const char *)yex_file;
+    const char *end=line+size;
+    while(line<end){
+        const char *line_end=line;
+        while(line_end<end&&*line_end!='\n')line_end++;
+        const char *colon=line;
+        while(colon<line_end&&*colon!=':')colon++;
+        size_t name_len=(size_t)(colon-line);
+        if(colon<line_end&&strlen(username)==name_len&&
+           !memcmp(line,username,name_len))return 1;
+        line=line_end<end?line_end+1u:end;
+    }
+    return 0;
+}
+
+static void shell_login(void)
+{
+    char username[sizeof(logged_in_user)];
+    for(;;){
+        int length=read_console_line("user: ",username,sizeof(username));
+        if(length<=0){console_write("login: enter a username.\n");continue;}
+        int valid=1;
+        for(int i=0;i<length;i++){
+            unsigned char ch=(unsigned char)username[i];
+            if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
+                 (ch>='0'&&ch<='9')||ch=='_'||ch=='-')){valid=0;break;}
+        }
+        if(!valid||!account_exists(username)){
+            console_write("login: unknown account.\n");
+            continue;
+        }
+        memcpy(logged_in_user,username,(size_t)length+1u);
+        break;
+    }
+    if(string_equal_ci(logged_in_user,"root")==0)
+        (void)yn_rootfs_chdir("/home/root");
+    console_write("Welcome, ");console_write(logged_in_user);console_write(".\n");
+    console_write("Note: username-only login; password authentication is not enabled.\n");
+}
 static int list_entry(void *context,const char *name,uint32_t size){
     (void)context;console_write("  ");console_write(name);
     if(size){console_write("  (");console_u32(size);console_write(" bytes)");}
@@ -224,6 +290,31 @@ static void shell_execute(const char *argument)
     yex_command(3, args);
 }
 
+static void raex_command(int argc, char **argv){
+    (void)argc; (void)argv;
+    console_write("raex: denied: kernel credential and privilege service is unavailable.\n");
+    console_write("No command was executed and no privileges were changed.\n");
+}
+
+static void ypt_command(int argc, char **argv){
+    if(argc==1 || (argc==2 && string_equal_ci(argv[1],"help")==0)){
+        console_write("YPT - Yumnei Package Tool\nUsage: ypt <status|db|help>\n");
+        return;
+    }
+    if(argc==2 && string_equal_ci(argv[1],"status")==0){
+        console_write("Database: /var/lib/ypt/installed.json\nRepositories: /etc/ypt/repos.d/\nMode: read-only inspection\n");
+        console_write("Install/remove/update require writable filesystem and native network services.\n");
+        return;
+    }
+    if(argc==2 && string_equal_ci(argv[1],"db")==0){
+        size_t size=0;
+        if(yn_rootfs_read("/var/lib/ypt/installed.json",yex_file,sizeof(yex_file),&size)!=0){console_write("ypt: cannot read package database\n");return;}
+        yn_console_write((const char *)yex_file,size);
+        if(!size || yex_file[size-1]!='\n') console_write("\n");
+        return;
+    }
+    console_write("ypt: unsupported operation; run ypt help\n");
+}
 static void shell_help(void){
     console_write("Commands:\n");
     console_write("  ls [path]             list a directory\n");
@@ -231,6 +322,8 @@ static void shell_help(void){
     console_write("  pwd                   print current directory\n");
     console_write("  cat <file>            print a text file\n");
     console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
+    console_write("  ypt [status|db|help]   inspect package manager state\n");
+    console_write("  raex <command>         privileged command frontend (fails closed)\n");
     console_write("  ./<program>           execute a local YEX program\n");
     console_write("  whoami, uname         show session and system identity\n");
     console_write("  echo                  print text\n");
@@ -255,27 +348,16 @@ static void shell_loop(void)
     char *argv[SHELL_ARGS];
 
     console_write("\nYumnei V2.1\nDistributed by YNU Systems\n");
+    shell_login();
     console_write("Native x86-64 shell. Type help.\n");
 
     for (;;) {
-        console_write("root$user: ");
-        size_t pos = 0;
-        for (;;) {
-            char ch = keyboard_read_char();
-            if (ch == 13 || ch == 10) {
-                console_write_char(10);
-                line[pos] = 0;
-                break;
-            }
-            if (ch == 8 || (uint8_t)ch == 0x7Fu) {
-                if (pos) { --pos; console_write("\b \b"); }
-                continue;
-            }
-            if ((uint8_t)ch >= 32u && pos < SHELL_LINE_MAX - 1u) {
-                line[pos++] = ch;
-                console_write_char(ch);
-            }
-        }
+        char prompt[48]="";
+        size_t user_len=strlen(logged_in_user);
+        if(user_len>31u)user_len=31u;
+        memcpy(prompt,logged_in_user,user_len);
+        memcpy(prompt+user_len,"$user: ",8u);
+        (void)read_console_line(prompt,line,sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
         if (!string_equal_ci(argv[0], "help")) {
@@ -294,8 +376,12 @@ static void shell_loop(void)
             else shell_cat(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "ypt")) {
+            ypt_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "raex")) {
+            raex_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "whoami")) {
-            console_write("root\n");
+            console_write(logged_in_user);console_write("\n");
         } else if (!string_equal_ci(argv[0], "uname")) {
             console_write("Yumnei 2.1 x86_64\n");
         } else if (!string_equal_ci(argv[0], "echo")) {

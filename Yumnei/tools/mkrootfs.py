@@ -19,6 +19,7 @@ FILES = {
         'VERSION_ID=2.1\nDISTRIBUTOR="YNU Systems"\n'
     ),
     "etc/hostname": "yumnei\n",
+    "etc/passwd": "root:x:0:0:Root:/home/root:/exf/sh\n",
     "etc/motd": "Yumnei V2.1\nDistributed by YNU Systems\n",
     "etc/yumnei/system.conf": (
         "# Yumnei system configuration\n"
@@ -37,7 +38,7 @@ FILES = {
         "# V2.1 startup contract; requires the native init/process/TTY runtime.\n"
         "init=/exf/init\n"
         "shell=/exf/sh\n"
-        "login_prompt=root$user:\\s\n"
+        "login_prompt=user:\\s\n"
     ),
     "home/root/.profile": (
         "# Yumnei root profile\n"
