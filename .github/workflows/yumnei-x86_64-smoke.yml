@@ -83,6 +83,8 @@ jobs:
               monitor.sendall(('sendkey ret' + chr(10)).encode())
               time.sleep(0.35)
           time.sleep(3)
+          type_line('root')  # Complete the new username-only login prompt.
+          time.sleep(1)
           for command in ['ls', 'cat /etc/os-release', 'yex verify /home/root/test.yex', 'yex info /home/root/test.yex', 'yex run /home/root/test.yex', './test', 'pwd', 'whoami', 'uname', 'echo V2.1', 'help']:
               type_line(command)
           time.sleep(1)
