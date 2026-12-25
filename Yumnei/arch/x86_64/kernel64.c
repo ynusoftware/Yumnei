@@ -397,7 +397,7 @@ static void shell_help(void){
     console_write("  cd <path>             change directory\n");
     console_write("  pwd                   print current directory\n");
     console_write("  cat <file>            print a text file\n");
-    console_write("  wrtf <file>           append to an existing text file (Ctrl+O save, Ctrl+X exit)\n");
+    console_write("  wrtf <file>           edit an existing text file (Ctrl+O save, Ctrl+X exit)\n");
     console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
     console_write("  ypt [status|db|help]   inspect package manager state\n");
     console_write("  raex <command>         privileged command frontend (fails closed)\n");
@@ -455,60 +455,174 @@ static void shell_lsf(const char *path)
     }
 }
 
+#define WRTF_BUFFER_CAPACITY 65536u
+#define WRTF_SCREEN_ROWS 20u
+static char wrtf_buffer[WRTF_BUFFER_CAPACITY];
+
+static size_t wrtf_line_start(size_t pos)
+{
+    while (pos && wrtf_buffer[pos - 1u] != '\n') --pos;
+    return pos;
+}
+static size_t wrtf_line_end(size_t pos, size_t length)
+{
+    while (pos < length && wrtf_buffer[pos] != '\n') ++pos;
+    return pos;
+}
+static size_t wrtf_line_column(size_t pos)
+{
+    return pos - wrtf_line_start(pos);
+}
+static size_t wrtf_move_vertical(size_t pos, size_t length, int direction,
+                                 size_t preferred_column)
+{
+    size_t start = wrtf_line_start(pos);
+    if (direction < 0) {
+        if (!start) return pos;
+        size_t previous_end = start - 1u;
+        size_t previous_start = wrtf_line_start(previous_end);
+        size_t previous_length = previous_end - previous_start;
+        return previous_start + (preferred_column < previous_length ? preferred_column : previous_length);
+    }
+    size_t end = wrtf_line_end(pos, length);
+    if (end >= length) return pos;
+    size_t next_start = end + 1u;
+    size_t next_end = wrtf_line_end(next_start, length);
+    size_t next_length = next_end - next_start;
+    return next_start + (preferred_column < next_length ? preferred_column : next_length);
+}
+static void wrtf_render(const char *path, size_t length, size_t cursor, int dirty)
+{
+    size_t cursor_line = 0;
+    for (size_t i = 0; i < cursor; ++i)
+        if (wrtf_buffer[i] == '\n') ++cursor_line;
+    size_t first_line = cursor_line >= WRTF_SCREEN_ROWS
+        ? cursor_line - (WRTF_SCREEN_ROWS - 1u) : 0u;
+
+    console_clear();
+    console_write("Yumnei wrtf | ");
+    console_write(path);
+    console_write("\n");
+    console_write("Ctrl+O Save  Ctrl+X Exit  Arrows Move  Home/End  Del/Backspace\n");
+
+    size_t pos = 0;
+    size_t line_number = 0;
+    while (line_number < first_line && pos < length) {
+        if (wrtf_buffer[pos++] == '\n') ++line_number;
+    }
+
+    size_t row = 0;
+    while (row < WRTF_SCREEN_ROWS) {
+        if (pos == cursor) console_write_char('_');
+        if (pos >= length) {
+            if (pos == cursor) { /* cursor marker already rendered */ }
+            console_write_char('\n');
+            ++row;
+            if (pos >= length) break;
+            continue;
+        }
+        char ch = wrtf_buffer[pos++];
+        if (ch == '\n') {
+            console_write_char('\n');
+            ++row;
+        } else {
+            console_write_char(ch);
+        }
+    }
+    while (row < WRTF_SCREEN_ROWS) {
+        console_write_char('\n');
+        ++row;
+    }
+    console_write("-------------------- ");
+    console_write(dirty ? "Modified" : "Saved");
+    console_write(" | ");
+    console_u32((uint32_t)length);
+    console_write(" bytes --------------------\n");
+}
+
 static void shell_wrtf(const char *path)
 {
     size_t length = 0;
     if (!path || !*path ||
-        yn_rootfs_read(path, yex_file, sizeof(yex_file), &length) != 0) {
-        console_write("wrtf: file not found, not a regular file, or too large.\n");
+        yn_rootfs_read(path, wrtf_buffer, sizeof(wrtf_buffer) - 1u, &length) != 0) {
+        console_write("wrtf: cannot open existing file (limit 65535 bytes).\n");
         return;
     }
-    if (length >= 65536u) {
-        console_write("wrtf: editor limit is 65535 bytes.\n");
+    if (length >= sizeof(wrtf_buffer)) {
+        console_write("wrtf: file exceeds the editor's 65535-byte limit.\n");
         return;
     }
-    console_write("\nYumnei wrtf - append editor\n");
-    console_write("Ctrl+O: save   Ctrl+X: exit\nEditing: ");
-    console_write(path);
-    console_write("\n--- file ---\n");
-    yn_console_write((const char *)yex_file, length);
-    if (!length || yex_file[length - 1u] != '\n') console_write("\n");
-    console_write("--- end; new text is appended here ---\n");
+    wrtf_buffer[length] = 0;
+    size_t cursor = 0;
     int dirty = 0;
+    int saved = 0;
     for (;;) {
-        int key = (unsigned char)keyboard_getchar();
+        wrtf_render(path, length, cursor, dirty);
+        int key = keyboard_poll_key();
+        if (key < 0) { __asm__ volatile("pause"); continue; }
         if (key == 15) {
-            if (yn_rootfs_write(path, yex_file, length) == 0) {
-                console_write("\n[wrtf] saved ");
-                console_u32((uint32_t)length);
-                console_write(" bytes.\n");
+            if (yn_rootfs_write(path, wrtf_buffer, length) == 0) {
                 dirty = 0;
+                saved = 1;
             } else {
-                console_write("\n[wrtf] save failed: insufficient allocated space or disk error.\n");
+                /* Keep the edit buffer intact if ext2 cannot store its size. */
+                dirty = 1;
             }
             continue;
         }
         if (key == 24) {
-            console_write(dirty ? "\n[wrtf] unsaved changes discarded.\n" : "\n[wrtf] closed.\n");
+            console_clear();
+            console_write(dirty ? "wrtf: changes not saved; leaving editor.\n" :
+                                  "wrtf: closed.\n");
             return;
         }
+        if (key == KEY_LEFT) {
+            if (cursor) --cursor;
+            continue;
+        }
+        if (key == KEY_RIGHT) {
+            if (cursor < length) ++cursor;
+            continue;
+        }
+        if (key == KEY_HOME) {
+            cursor = wrtf_line_start(cursor);
+            continue;
+        }
+        if (key == KEY_END) {
+            cursor = wrtf_line_end(cursor, length);
+            continue;
+        }
+        if (key == KEY_UP || key == KEY_DOWN) {
+            size_t column = wrtf_line_column(cursor);
+            cursor = wrtf_move_vertical(cursor, length,
+                                        key == KEY_UP ? -1 : 1, column);
+            continue;
+        }
         if (key == 8 || key == 127) {
-            if (length) {
+            if (cursor) {
+                memmove(wrtf_buffer + cursor - 1u, wrtf_buffer + cursor,
+                        length - cursor + 1u);
+                --cursor;
                 --length;
-                yex_file[length] = 0;
-                console_write("\b \b");
+                dirty = 1;
+            }
+            continue;
+        }
+        if (key == KEY_DELETE) {
+            if (cursor < length) {
+                memmove(wrtf_buffer + cursor, wrtf_buffer + cursor + 1u,
+                        length - cursor);
+                --length;
                 dirty = 1;
             }
             continue;
         }
         if (key == '\r' || key == '\n' || (key >= 32 && key < 127)) {
-            if (length >= 65535u) {
-                console_write("\n[wrtf] buffer full.\n");
-                continue;
-            }
-            yex_file[length++] = (uint8_t)((key == '\r') ? '\n' : key);
-            yex_file[length] = 0;
-            console_write_char((char)yex_file[length - 1u]);
+            if (length + 1u >= sizeof(wrtf_buffer)) continue;
+            memmove(wrtf_buffer + cursor + 1u, wrtf_buffer + cursor,
+                    length - cursor + 1u);
+            wrtf_buffer[cursor++] = (char)(key == '\r' ? '\n' : key);
+            ++length;
             dirty = 1;
         }
     }
