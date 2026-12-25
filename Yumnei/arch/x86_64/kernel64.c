@@ -224,6 +224,31 @@ static void shell_execute(const char *argument)
     yex_command(3, args);
 }
 
+static void raex_command(int argc, char **argv){
+    (void)argc; (void)argv;
+    console_write("raex: denied: kernel credential and privilege service is unavailable.\n");
+    console_write("No command was executed and no privileges were changed.\n");
+}
+
+static void ypt_command(int argc, char **argv){
+    if(argc==1 || (argc==2 && string_equal_ci(argv[1],"help")==0)){
+        console_write("YPT - Yumnei Package Tool\nUsage: ypt <status|db|help>\n");
+        return;
+    }
+    if(argc==2 && string_equal_ci(argv[1],"status")==0){
+        console_write("Database: /var/lib/ypt/installed.json\nRepositories: /etc/ypt/repos.d/\nMode: read-only inspection\n");
+        console_write("Install/remove/update require writable filesystem and native network services.\n");
+        return;
+    }
+    if(argc==2 && string_equal_ci(argv[1],"db")==0){
+        size_t size=0;
+        if(yn_rootfs_read("/var/lib/ypt/installed.json",yex_file,sizeof(yex_file),&size)!=0){console_write("ypt: cannot read package database\n");return;}
+        yn_console_write((const char *)yex_file,size);
+        if(!size || yex_file[size-1]!='\n') console_write("\n");
+        return;
+    }
+    console_write("ypt: unsupported operation; run ypt help\n");
+}
 static void shell_help(void){
     console_write("Commands:\n");
     console_write("  ls [path]             list a directory\n");
@@ -231,6 +256,8 @@ static void shell_help(void){
     console_write("  pwd                   print current directory\n");
     console_write("  cat <file>            print a text file\n");
     console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
+    console_write("  ypt [status|db|help]   inspect package manager state\n");
+    console_write("  raex <command>         privileged command frontend (fails closed)\n");
     console_write("  ./<program>           execute a local YEX program\n");
     console_write("  whoami, uname         show session and system identity\n");
     console_write("  echo                  print text\n");
@@ -294,6 +321,10 @@ static void shell_loop(void)
             else shell_cat(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "ypt")) {
+            ypt_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "raex")) {
+            raex_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "whoami")) {
             console_write("root\n");
         } else if (!string_equal_ci(argv[0], "uname")) {
