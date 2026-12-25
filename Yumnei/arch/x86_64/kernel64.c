@@ -133,7 +133,7 @@ static size_t shell_history_next;
 
 static void shell_redraw_line(const char *prompt, const char *line, size_t old_length)
 {
-    while (old_length--) console_write("\\b \\b");
+    while (old_length--) console_write("\b \b");
     console_write(prompt);
     console_write(line);
 }
@@ -150,7 +150,7 @@ static int read_shell_line(const char *prompt, char *buffer, size_t capacity)
         int key = keyboard_poll_key();
         if (key < 0) { __asm__ volatile("pause"); continue; }
         if (key == 13 || key == 10) {
-            console_write("\\n");
+            console_write("\n");
             buffer[length] = 0;
             if (length) {
                 size_t previous = (shell_history_next + SHELL_HISTORY_COUNT - 1u) % SHELL_HISTORY_COUNT;
@@ -196,7 +196,7 @@ static int read_shell_line(const char *prompt, char *buffer, size_t capacity)
             if (length) {
                 --length;
                 buffer[length] = 0;
-                console_write("\\b \\b");
+                console_write("\b \b");
             }
             continue;
         }
