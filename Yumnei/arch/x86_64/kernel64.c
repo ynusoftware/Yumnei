@@ -555,7 +555,6 @@ static void shell_wrtf(const char *path)
     wrtf_buffer[length] = 0;
     size_t cursor = 0;
     int dirty = 0;
-    int saved = 0;
     for (;;) {
         wrtf_render(path, length, cursor, dirty);
         int key = keyboard_poll_key();
@@ -563,7 +562,6 @@ static void shell_wrtf(const char *path)
         if (key == 15) {
             if (yn_rootfs_write(path, wrtf_buffer, length) == 0) {
                 dirty = 0;
-                saved = 1;
             } else {
                 /* Keep the edit buffer intact if ext2 cannot store its size. */
                 dirty = 1;
