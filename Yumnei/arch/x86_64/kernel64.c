@@ -572,8 +572,8 @@ static void shell_wrtf(const char *path)
     wrtf_buffer[length] = 0;
     size_t cursor = 0;
     int dirty = 0;
+    wrtf_render(path, length, cursor, dirty);
     for (;;) {
-        wrtf_render(path, length, cursor, dirty);
         int key = keyboard_poll_key();
         if (key < 0) { __asm__ volatile("pause"); continue; }
         if (key == 15) {
@@ -583,7 +583,7 @@ static void shell_wrtf(const char *path)
                 /* Keep the edit buffer intact if ext2 cannot store its size. */
                 dirty = 1;
             }
-            continue;
+            goto wrtf_refresh;
         }
         if (key == 24) {
             console_clear();
@@ -593,25 +593,25 @@ static void shell_wrtf(const char *path)
         }
         if (key == KEY_LEFT) {
             if (cursor) --cursor;
-            continue;
+            goto wrtf_refresh;
         }
         if (key == KEY_RIGHT) {
             if (cursor < length) ++cursor;
-            continue;
+            goto wrtf_refresh;
         }
         if (key == KEY_HOME) {
             cursor = wrtf_line_start(cursor);
-            continue;
+            goto wrtf_refresh;
         }
         if (key == KEY_END) {
             cursor = wrtf_line_end(cursor, length);
-            continue;
+            goto wrtf_refresh;
         }
         if (key == KEY_UP || key == KEY_DOWN) {
             size_t column = wrtf_line_column(cursor);
             cursor = wrtf_move_vertical(cursor, length,
                                         key == KEY_UP ? -1 : 1, column);
-            continue;
+            goto wrtf_refresh;
         }
         if (key == 8 || key == 127) {
             if (cursor) {
@@ -621,7 +621,7 @@ static void shell_wrtf(const char *path)
                 --length;
                 dirty = 1;
             }
-            continue;
+            goto wrtf_refresh;
         }
         if (key == KEY_DELETE) {
             if (cursor < length) {
@@ -630,16 +630,18 @@ static void shell_wrtf(const char *path)
                 --length;
                 dirty = 1;
             }
-            continue;
+            goto wrtf_refresh;
         }
         if (key == '\r' || key == '\n' || (key >= 32 && key < 127)) {
-            if (length + 1u >= sizeof(wrtf_buffer)) continue;
+            if (length + 1u >= sizeof(wrtf_buffer)) goto wrtf_refresh;
             wrtf_memmove(wrtf_buffer + cursor + 1u, wrtf_buffer + cursor,
                     length - cursor + 1u);
             wrtf_buffer[cursor++] = (char)(key == '\r' ? '\n' : key);
             ++length;
             dirty = 1;
         }
+    wrtf_refresh:
+        wrtf_render(path, length, cursor, dirty);
     }
 }
 
