@@ -419,14 +419,14 @@ static void shell_lsf(const char *path)
 {
     size_t size = 0;
     if (yn_rootfs_read(path, yex_file, sizeof(yex_file), &size) != 0) {
-        console_write("lsf: cannot read file\\n");
+        console_write("lsf: cannot read file\n");
         return;
     }
 
     uint32_t line_number = 1u;
     size_t start = 0;
     for (size_t i = 0; i < size; ++i) {
-        if (yex_file[i] == '\\n') {
+        if (yex_file[i] == '\n') {
             size_t line_length = i - start;
             if (line_length != 0u) {
                 uint32_t digits = 1u;
@@ -434,12 +434,12 @@ static void shell_lsf(const char *path)
                 for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
                     console_write_char(' ');
                 console_u32(line_number++);
-                console_write_char('\\t');
+                console_write_char('\t');
                 yn_console_write((const char *)yex_file + start, line_length);
             } else {
                 console_write("      ");
             }
-            console_write_char('\\n');
+            console_write_char('\n');
             start = i + 1u;
         }
     }
@@ -449,9 +449,9 @@ static void shell_lsf(const char *path)
         for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
             console_write_char(' ');
         console_u32(line_number);
-        console_write_char('\\t');
+        console_write_char('\t');
         yn_console_write((const char *)yex_file + start, size - start);
-        console_write_char('\\n');
+        console_write_char('\n');
     }
 }
 
@@ -551,10 +551,10 @@ static void shell_loop(void)
             if (argc != 2) console_write("Usage: cat <file>\n");
             else shell_cat(argv[1]);
         } else if (!string_equal_ci(argv[0], "wrtf")) {
-            if (argc != 2) console_write("Usage: wrtf <file>\\n");
+            if (argc != 2) console_write("Usage: wrtf <file>\n");
             else shell_wrtf(argv[1]);
         } else if (!string_equal_ci(argv[0], "lsf")) {
-            if (argc != 2) console_write("Usage: lsf <file>\\n");
+            if (argc != 2) console_write("Usage: lsf <file>\n");
             else shell_lsf(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);
