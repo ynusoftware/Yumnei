@@ -11,6 +11,9 @@ static void p32(uint8_t *p,uint32_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]
 static int read_block(void *context,uint32_t block,void *buffer,size_t length){
     (void)context;if(block>=64||length!=1024)return -1;memcpy(buffer,disk[block],length);return 0;
 }
+static int write_block(void *context,uint32_t block,const void *buffer,size_t length){
+    (void)context;if(block>=64||length!=1024)return -1;memcpy(disk[block],buffer,length);return 0;
+}
 static uint8_t *inode_raw(uint32_t number){
     uint32_t offset=(number-1u)*128u;return disk[5+offset/1024]+offset%1024;
 }
@@ -37,16 +40,21 @@ static void setup(void){
 }
 int main(void){
     setup();struct yn_ext2 fs;struct yn_ext2_inode found;uint32_t ino=0;
-    assert(yn_ext2_mount(&fs,read_block,NULL,64)==0);
+    assert(yn_ext2_mount(&fs,read_block,write_block,NULL,64)==0);
     assert(yn_ext2_lookup(&fs,"/exf/test.yex",&found,&ino)==0);
     assert(ino==12&&found.size==4);
     char data[4];assert(yn_ext2_read_file(&fs,&found,0,data,sizeof(data))==0);
     assert(memcmp(data,"YEX1",4)==0);
+    assert(yn_ext2_write_file(&fs,ino,"EDIT",4)==0);
+    assert(yn_ext2_lookup(&fs,"/exf/test.yex",&found,&ino)==0);
+    assert(found.size==4);
+    assert(yn_ext2_read_file(&fs,&found,0,data,sizeof(data))==0);
+    assert(memcmp(data,"EDIT",4)==0);
     struct yn_ext2_inode large;assert(yn_ext2_read_inode(&fs,13,&large)==0);
     assert(large.size == 269u * 1024u);
     assert(yn_ext2_read_file(&fs,&large,268u*1024u,data,sizeof(data))==0);
     assert(memcmp(data,"DIND",4)==0);
     assert(yn_ext2_lookup(&fs,"/missing",&found,NULL)!=0);
-    puts("Yumnei ext2 mount, lookup and read tests passed");
+    puts("Yumnei ext2 mount, lookup, read and overwrite tests passed");
     return 0;
 }
