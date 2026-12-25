@@ -574,8 +574,11 @@ static void shell_wrtf(const char *path)
     int dirty = 0;
     for (;;) {
         wrtf_render(path, length, cursor, dirty);
-        int key = keyboard_poll_key();
-        if (key < 0) { __asm__ volatile("pause"); continue; }
+        int key;
+        do {
+            key = keyboard_poll_key();
+            if (key < 0) __asm__ volatile("pause");
+        } while (key < 0);
         if (key == 15) {
             if (yn_rootfs_write(path, wrtf_buffer, length) == 0) {
                 dirty = 0;
