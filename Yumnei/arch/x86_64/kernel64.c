@@ -459,6 +459,23 @@ static void shell_lsf(const char *path)
 #define WRTF_SCREEN_ROWS 20u
 static char wrtf_buffer[WRTF_BUFFER_CAPACITY];
 
+/* Keep the editor independent of a hosted libc memmove implementation. */
+static void *wrtf_memmove(void *destination, const void *source, size_t length)
+{
+    unsigned char *dst = (unsigned char *)destination;
+    const unsigned char *src = (const unsigned char *)source;
+
+    if (dst < src) {
+        for (size_t i = 0; i < length; ++i) dst[i] = src[i];
+    } else if (dst > src) {
+        while (length) {
+            --length;
+            dst[length] = src[length];
+        }
+    }
+    return destination;
+}
+
 static size_t wrtf_line_start(size_t pos)
 {
     while (pos && wrtf_buffer[pos - 1u] != '\n') --pos;
@@ -598,7 +615,7 @@ static void shell_wrtf(const char *path)
         }
         if (key == 8 || key == 127) {
             if (cursor) {
-                memmove(wrtf_buffer + cursor - 1u, wrtf_buffer + cursor,
+                wrtf_memmove(wrtf_buffer + cursor - 1u, wrtf_buffer + cursor,
                         length - cursor + 1u);
                 --cursor;
                 --length;
@@ -608,7 +625,7 @@ static void shell_wrtf(const char *path)
         }
         if (key == KEY_DELETE) {
             if (cursor < length) {
-                memmove(wrtf_buffer + cursor, wrtf_buffer + cursor + 1u,
+                wrtf_memmove(wrtf_buffer + cursor, wrtf_buffer + cursor + 1u,
                         length - cursor);
                 --length;
                 dirty = 1;
@@ -617,7 +634,7 @@ static void shell_wrtf(const char *path)
         }
         if (key == '\r' || key == '\n' || (key >= 32 && key < 127)) {
             if (length + 1u >= sizeof(wrtf_buffer)) continue;
-            memmove(wrtf_buffer + cursor + 1u, wrtf_buffer + cursor,
+            wrtf_memmove(wrtf_buffer + cursor + 1u, wrtf_buffer + cursor,
                     length - cursor + 1u);
             wrtf_buffer[cursor++] = (char)(key == '\r' ? '\n' : key);
             ++length;
