@@ -19,6 +19,13 @@ static int disk_read_block(void *context,uint32_t block,void *buffer,size_t leng
     if(lba+2u>partition_lba+partition_sectors)return -1;
     return yn_ata64_read((uint32_t)lba,2u,buffer);
 }
+static int disk_write_block(void *context,uint32_t block,const void *buffer,size_t length){
+    (void)context;
+    if(length!=1024u||block>partition_sectors/2u)return -1;
+    uint64_t lba=(uint64_t)partition_lba+(uint64_t)block*2u;
+    if(lba+2u>partition_lba+partition_sectors)return -1;
+    return yn_ata64_write((uint32_t)lba,2u,buffer);
+}
 static int normalize(const char *input,char *out,size_t cap){
     if(!input||!out||!cap)return -1;
     char joined[YN_EXT2_PATH_MAX];
@@ -42,7 +49,7 @@ int yn_rootfs_init(void){
     for(unsigned i=0;i<4;i++){const uint8_t *p=mbr+446+i*16;uint8_t type=p[4];uint32_t start=(uint32_t)p[8]|((uint32_t)p[9]<<8)|((uint32_t)p[10]<<16)|((uint32_t)p[11]<<24);uint32_t count=(uint32_t)p[12]|((uint32_t)p[13]<<8)|((uint32_t)p[14]<<16)|((uint32_t)p[15]<<24);
         if(type==0x83&&start&&count){partition_lba=start;partition_sectors=count;found=1;break;}}
     if(!found)return -1;
-    if(yn_ext2_mount(&rootfs,disk_read_block,NULL,partition_sectors/2u)!=0)return -1;
+    if(yn_ext2_mount(&rootfs,disk_read_block,disk_write_block,NULL,partition_sectors/2u)!=0)return -1;
     struct yn_ext2_inode root;
     if(yn_ext2_lookup(&rootfs,"/",&root,NULL)!=0)return -1;
     mounted=1;return 0;
@@ -53,6 +60,15 @@ int yn_rootfs_read(const char *path,void *buffer,size_t capacity,size_t *size_ou
     struct yn_ext2_inode inode;if(yn_ext2_lookup(&rootfs,full,&inode,NULL)!=0||inode.size>capacity)return -1;
     if(yn_ext2_read_file(&rootfs,&inode,0,buffer,inode.size)!=0)return -1;
     if(size_out)*size_out=inode.size;return 0;
+}
+int yn_rootfs_write(const char *path,const void *buffer,size_t length){
+    if(!mounted||(!buffer&&length))return -1;
+    char full[YN_EXT2_PATH_MAX];
+    if(normalize(path,full,sizeof(full))!=0)return -1;
+    struct yn_ext2_inode inode;
+    uint32_t inode_number=0;
+    if(yn_ext2_lookup(&rootfs,full,&inode,&inode_number)!=0)return -1;
+    return yn_ext2_write_file(&rootfs,inode_number,buffer,length);
 }
 struct list_ctx {yn_rootfs_visit_fn visit;void *context;};
 static int ext2_visit(void *opaque,const struct yn_ext2_dirent *entry){

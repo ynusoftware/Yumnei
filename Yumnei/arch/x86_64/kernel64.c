@@ -397,6 +397,7 @@ static void shell_help(void){
     console_write("  cd <path>             change directory\n");
     console_write("  pwd                   print current directory\n");
     console_write("  cat <file>            print a text file\n");
+    console_write("  wrtf <file>           append to an existing text file (Ctrl+O save, Ctrl+X exit)\n");
     console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
     console_write("  ypt [status|db|help]   inspect package manager state\n");
     console_write("  raex <command>         privileged command frontend (fails closed)\n");
@@ -418,14 +419,14 @@ static void shell_lsf(const char *path)
 {
     size_t size = 0;
     if (yn_rootfs_read(path, yex_file, sizeof(yex_file), &size) != 0) {
-        console_write("lsf: cannot read file\\n");
+        console_write("lsf: cannot read file\n");
         return;
     }
 
     uint32_t line_number = 1u;
     size_t start = 0;
     for (size_t i = 0; i < size; ++i) {
-        if (yex_file[i] == '\\n') {
+        if (yex_file[i] == '\n') {
             size_t line_length = i - start;
             if (line_length != 0u) {
                 uint32_t digits = 1u;
@@ -433,12 +434,12 @@ static void shell_lsf(const char *path)
                 for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
                     console_write_char(' ');
                 console_u32(line_number++);
-                console_write_char('\\t');
+                console_write_char('\t');
                 yn_console_write((const char *)yex_file + start, line_length);
             } else {
                 console_write("      ");
             }
-            console_write_char('\\n');
+            console_write_char('\n');
             start = i + 1u;
         }
     }
@@ -448,9 +449,68 @@ static void shell_lsf(const char *path)
         for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
             console_write_char(' ');
         console_u32(line_number);
-        console_write_char('\\t');
+        console_write_char('\t');
         yn_console_write((const char *)yex_file + start, size - start);
-        console_write_char('\\n');
+        console_write_char('\n');
+    }
+}
+
+static void shell_wrtf(const char *path)
+{
+    size_t length = 0;
+    if (!path || !*path ||
+        yn_rootfs_read(path, yex_file, sizeof(yex_file), &length) != 0) {
+        console_write("wrtf: file not found, not a regular file, or too large.\n");
+        return;
+    }
+    if (length >= 65536u) {
+        console_write("wrtf: editor limit is 65535 bytes.\n");
+        return;
+    }
+    console_write("\nYumnei wrtf - append editor\n");
+    console_write("Ctrl+O: save   Ctrl+X: exit\nEditing: ");
+    console_write(path);
+    console_write("\n--- file ---\n");
+    yn_console_write((const char *)yex_file, length);
+    if (!length || yex_file[length - 1u] != '\n') console_write("\n");
+    console_write("--- end; new text is appended here ---\n");
+    int dirty = 0;
+    for (;;) {
+        int key = (unsigned char)keyboard_getchar();
+        if (key == 15) {
+            if (yn_rootfs_write(path, yex_file, length) == 0) {
+                console_write("\n[wrtf] saved ");
+                console_u32((uint32_t)length);
+                console_write(" bytes.\n");
+                dirty = 0;
+            } else {
+                console_write("\n[wrtf] save failed: insufficient allocated space or disk error.\n");
+            }
+            continue;
+        }
+        if (key == 24) {
+            console_write(dirty ? "\n[wrtf] unsaved changes discarded.\n" : "\n[wrtf] closed.\n");
+            return;
+        }
+        if (key == 8 || key == 127) {
+            if (length) {
+                --length;
+                yex_file[length] = 0;
+                console_write("\b \b");
+                dirty = 1;
+            }
+            continue;
+        }
+        if (key == '\r' || key == '\n' || (key >= 32 && key < 127)) {
+            if (length >= 65535u) {
+                console_write("\n[wrtf] buffer full.\n");
+                continue;
+            }
+            yex_file[length++] = (uint8_t)((key == '\r') ? '\n' : key);
+            yex_file[length] = 0;
+            console_write_char((char)yex_file[length - 1u]);
+            dirty = 1;
+        }
     }
 }
 
@@ -490,8 +550,11 @@ static void shell_loop(void)
         } else if (!string_equal_ci(argv[0], "cat")) {
             if (argc != 2) console_write("Usage: cat <file>\n");
             else shell_cat(argv[1]);
+        } else if (!string_equal_ci(argv[0], "wrtf")) {
+            if (argc != 2) console_write("Usage: wrtf <file>\n");
+            else shell_wrtf(argv[1]);
         } else if (!string_equal_ci(argv[0], "lsf")) {
-            if (argc != 2) console_write("Usage: lsf <file>\\n");
+            if (argc != 2) console_write("Usage: lsf <file>\n");
             else shell_lsf(argv[1]);
         } else if (!string_equal_ci(argv[0], "yex")) {
             yex_command(argc, argv);

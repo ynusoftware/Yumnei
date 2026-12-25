@@ -58,12 +58,21 @@ static int block_read(struct yn_ext2 *fs, uint32_t block, void *buffer)
     return fs->read_block(fs->context, block, buffer, fs->block_size);
 }
 
+static int block_write(struct yn_ext2 *fs, uint32_t block, const void *buffer)
+{
+    if (!fs || !fs->mounted || !fs->write_block ||
+        block >= fs->blocks_count || block >= fs->partition_blocks) return -1;
+    return fs->write_block(fs->context, block, buffer, fs->block_size);
+}
+
 int yn_ext2_mount(struct yn_ext2 *fs, yn_ext2_read_block_fn read_block,
-                  void *context, uint32_t partition_blocks)
+                  yn_ext2_write_block_fn write_block, void *context,
+                  uint32_t partition_blocks)
 {
     if (!fs || !read_block || partition_blocks < 16u) return -1;
     memset(fs, 0, sizeof(*fs));
     fs->read_block = read_block;
+    fs->write_block = write_block;
     fs->context = context;
     fs->partition_blocks = partition_blocks;
 
@@ -184,6 +193,66 @@ int yn_ext2_read_file(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
         length -= chunk;
     }
     return 0;
+}
+
+int yn_ext2_write_file(struct yn_ext2 *fs, uint32_t inode_number,
+                       const void *buffer, size_t length)
+{
+    if (!fs || !fs->mounted || !fs->write_block || (!buffer && length) ||
+        length > UINT32_MAX) return -1;
+
+    struct yn_ext2_inode inode;
+    if (yn_ext2_read_inode(fs, inode_number, &inode) != 0 ||
+        (inode.mode & EXT2_MODE_TYPE) != EXT2_MODE_REG) return -1;
+
+    /* This first writer deliberately reuses existing blocks only. It never
+       changes allocation bitmaps or directory entries. */
+    uint32_t allocated = 0;
+    uint32_t physical = 0;
+    while (allocated < 12u + fs->block_size / 4u &&
+           file_block(fs, &inode, allocated, &physical) == 0)
+        ++allocated;
+    uint64_t capacity = (uint64_t)allocated * fs->block_size;
+    if ((uint64_t)length > capacity) return -1;
+
+    const uint8_t *input = (const uint8_t *)buffer;
+    size_t remaining = length;
+    uint8_t block_buffer[4096];
+    if (fs->block_size > sizeof(block_buffer)) return -1;
+    for (uint32_t logical = 0; remaining; ++logical) {
+        if (file_block(fs, &inode, logical, &physical) != 0 ||
+            block_read(fs, physical, block_buffer) != 0) return -1;
+        size_t chunk = remaining < fs->block_size ? remaining : fs->block_size;
+        memcpy(block_buffer, input, chunk);
+        if (chunk < fs->block_size)
+            memset(block_buffer + chunk, 0, fs->block_size - chunk);
+        if (block_write(fs, physical, block_buffer) != 0) return -1;
+        input += chunk;
+        remaining -= chunk;
+    }
+
+    /* Update only i_size in the existing inode-table record. */
+    uint32_t group = (inode_number - 1u) / fs->inodes_per_group;
+    uint32_t index = (inode_number - 1u) % fs->inodes_per_group;
+    uint8_t descriptor[4096];
+    uint64_t descriptor_byte = (uint64_t)group * sizeof(struct ext2_group_disk);
+    uint32_t descriptor_block = fs->group_desc_block +
+        (uint32_t)(descriptor_byte / fs->block_size);
+    uint32_t descriptor_offset = (uint32_t)(descriptor_byte % fs->block_size);
+    if (block_read(fs, descriptor_block, descriptor) != 0 ||
+        descriptor_offset + sizeof(struct ext2_group_disk) > fs->block_size)
+        return -1;
+    uint32_t table = rd32(descriptor + descriptor_offset + 8u);
+    uint64_t inode_byte = (uint64_t)index * fs->inode_size;
+    uint32_t inode_block = table + (uint32_t)(inode_byte / fs->block_size);
+    uint32_t inode_offset = (uint32_t)(inode_byte % fs->block_size);
+    if (inode_offset + 8u > fs->block_size ||
+        block_read(fs, inode_block, block_buffer) != 0) return -1;
+    block_buffer[inode_offset + 4u] = (uint8_t)length;
+    block_buffer[inode_offset + 5u] = (uint8_t)(length >> 8);
+    block_buffer[inode_offset + 6u] = (uint8_t)(length >> 16);
+    block_buffer[inode_offset + 7u] = (uint8_t)(length >> 24);
+    return block_write(fs, inode_block, block_buffer);
 }
 
 int yn_ext2_list_dir(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
