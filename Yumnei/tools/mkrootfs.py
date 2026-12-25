@@ -19,6 +19,7 @@ FILES = {
         'VERSION_ID=2.1\nDISTRIBUTOR="YNU Systems"\n'
     ),
     "etc/hostname": "yumnei\n",
+    "etc/passwd": "root:x:0:0:Root:/home/root:/exf/sh\n",
     "etc/motd": "Yumnei V2.1\nDistributed by YNU Systems\n",
     "etc/yumnei/system.conf": (
         "# Yumnei system configuration\n"
