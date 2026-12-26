@@ -5,6 +5,9 @@
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include "rootfs64.h"
+#ifdef YUMNEI_INSTALLER
+#include "installer_ui.h"
+#endif
 #include "user_exec64.h"
 #include "../../kernel/user/yex.h"
 
@@ -719,6 +722,10 @@ void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");
     if(parse_multiboot2_memory_map(multiboot_info)!=0){console_write("Yumnei: unsafe boot memory map.\n");for(;;)__asm__ volatile("cli; hlt");}
+#ifdef YUMNEI_INSTALLER
+    yn_installer_ui();
+    for(;;)__asm__ volatile("cli; hlt");
+#endif
     console_write("Yumnei: probing primary-master disk and mounting ext2 root...\n");
     if(yn_rootfs_init()!=0){console_write("Yumnei: fatal: cannot mount ext2 root filesystem. Attach a Yumnei disk image.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: mounted ext2 root; /exf and /home/root available.\n");
