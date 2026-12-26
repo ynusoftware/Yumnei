@@ -72,7 +72,8 @@ def main() -> int:
     parser.add_argument("--overwrite", action="store_true", help="replace the generated output image")
     parser.add_argument("--data-only", action="store_true", help="create an ext2 root disk for an already-booted kernel")
     parser.add_argument("--limine", action="store_true", help="install Limine BIOS boot files and boot code instead of GRUB")
-    parser.add_argument("--limine-dir", type=pathlib.Path, help="directory containing the Limine host utility and BIOS files")
+    parser.add_argument("--limine-dir", type=pathlib.Path, help="directory containing Limine BIOS files")
+    parser.add_argument("--limine-tool", type=pathlib.Path, help="path to the staged Limine host executable")
     parser.add_argument("--limine-config", type=pathlib.Path, help="Limine configuration to install as /boot/limine.conf")
     parser.add_argument("--rootfs", type=pathlib.Path, help="copy this staged Yumnei root filesystem into the ext2 partition")
     parser.add_argument("output", type=pathlib.Path)
@@ -84,9 +85,17 @@ def main() -> int:
         limine_config = args.limine_config or args.grub_config
         if args.limine_dir is None:
             parser.error("--limine requires --limine-dir")
-        for required in (args.limine_dir / "limine", args.limine_dir / "limine-bios.sys"):
-            if not required.is_file():
-                parser.error(f"Limine file not found: {required}")
+        limine_tool = args.limine_tool
+        if limine_tool is None:
+            candidates = [p for p in args.limine_dir.rglob("*") if p.is_file() and p.name.lower() in ("limine", "limine.exe")]
+            if len(candidates) != 1:
+                parser.error("could not uniquely locate Limine host utility; pass --limine-tool")
+            limine_tool = candidates[0]
+        if not limine_tool.is_file():
+            parser.error(f"Limine host utility not found: {limine_tool}")
+        bios_file = args.limine_dir / "limine-bios.sys"
+        if not bios_file.is_file():
+            parser.error(f"Limine BIOS file not found: {bios_file}")
         if not limine_config.is_file():
             parser.error(f"Limine configuration not found: {limine_config}")
     else:
@@ -130,7 +139,7 @@ def main() -> int:
         format_partition(image, root, filesystem_uuid)
         if args.limine:
             # The ext2 volume contains the Limine config and BIOS second stage.
-            run(str(args.limine_dir / "limine"), "bios-install", str(image))
+            run(str(limine_tool), "bios-install", str(image))
         elif not args.data_only:
             run(
                 "grub-install",
