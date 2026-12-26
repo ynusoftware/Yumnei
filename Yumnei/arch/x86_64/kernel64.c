@@ -83,6 +83,20 @@ static void console_u32(uint32_t value){
     while(value&&count<sizeof(digits)){digits[count++]=(char)('0'+value%10u);value/=10u;}
     while(count)console_write_char(digits[--count]);
 }
+static void console_u64(uint64_t value)
+{
+    char digits[20];
+    uint32_t count = 0;
+    if (!value) {
+        console_write_char('0');
+        return;
+    }
+    while (value && count < sizeof(digits)) {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    }
+    while (count) console_write_char(digits[--count]);
+}
 static const char *memory_type_name(uint32_t type){
     switch(type){case 1:return "available";case 2:return "reserved";case 3:return "ACPI-reclaimable";case 4:return "ACPI-NVS";case 5:return "bad";default:return "unknown";}
 }
@@ -713,7 +727,7 @@ static void device_status(void)
     console_write("Primary-master disk: ");
     if (sectors) {
         console_write("detected; sectors=");
-        console_u32((uint32_t)sectors);
+        console_u64(sectors);
         console_write("; LBA48=");
         console_write(yn_ata64_has_lba48() ? "yes\n" : "no\n");
     } else {
