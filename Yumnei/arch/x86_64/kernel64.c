@@ -685,6 +685,18 @@ static void shell_echo(char **argv,int argc){
     for(int i=1;i<argc;i++){if(i>1)console_write_char(' ');console_write(argv[i]);}
     console_write("\n");
 }
+
+static void device_status(void){
+   console_write("Device Current Status: ", statdev);
+   console_write("MMAP: ", mmapstat);
+   if(!disk)console_write("Disk drive may be corrupt, please reinstall this operating system!");give_shellerror;
+   console_write("DD Status: ", disk);
+   console_write("Internet Status: ", wfmstat)
+}
+   
+   
+
+
 static void shell_loop(void)
 {
     char line[SHELL_LINE_MAX];
