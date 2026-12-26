@@ -2,6 +2,7 @@
 #define YUMNEI_MBR64_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "ata64.h"
 
 #define YN_MBR_PARTITION_START 2048u
