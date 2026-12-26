@@ -47,10 +47,10 @@ fi
 
 # The extracted archive may contain a directory named "limine". Never
 # use -x alone here: directories are executable on POSIX systems.
-tool="$(find "${ASSET_DIR}" -type f \\( -name limine -o -name limine.exe \\) -print -quit)"
+tool="$(find "${ASSET_DIR}" -type f \( -name limine -o -name limine.exe \) -print -quit)"
 if [[ -z "${tool}" ]]; then
     make -C "${ASSET_DIR}"
-    tool="$(find "${ASSET_DIR}" -type f \\( -name limine -o -name limine.exe \\) -print -quit)"
+    tool="$(find "${ASSET_DIR}" -type f \( -name limine -o -name limine.exe \) -print -quit)"
 fi
 if [[ -z "${tool}" ]]; then
     echo "error: Limine host utility was not found after building the release sources" >&2
