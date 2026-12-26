@@ -52,17 +52,15 @@ static void yi_screen(unsigned page,unsigned choice,
                 yi_line(row+1u,disks[i].model[0]?disks[i].model:"ATA disk (model unavailable)",i==choice?0x3f:0x1f);
                 char capacity[16];
                 yi_number(capacity,disks[i].sectors/2048u);
-                char detail[48]="                    ";
+                char detail[64]="                    ";
                 unsigned p=20u;
                 const char *prefix="Capacity: ";
                 for(unsigned j=0;prefix[j];j++)detail[p++]=prefix[j];
                 for(unsigned j=0;capacity[j];j++)detail[p++]=capacity[j];
-                const char *suffix=" MiB";
+                const char *suffix=disks[i].lba48?" MiB  LBA48":" MiB  LBA28";
                 for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
                 detail[p]=0;
-                yi_line(row+2u,detail,0x1b);
-                if(disks[i].lba48)yi_line(row+3u,"                    ATA LBA48 supported",0x2f);
-                else yi_line(row+3u,"                    LBA28 only (128 GiB limit)",0x1e);
+                yi_line(row+2u,detail,disks[i].lba48?0x2f:0x1b);
             }
         }
         yi_line(21,"                    Read-only scan. No disk data was changed.",0x1e);
@@ -74,10 +72,10 @@ static void yi_screen(unsigned page,unsigned choice,
         char detail[48]="                    Capacity: ";
         unsigned p=30u;
         for(unsigned j=0;capacity[j];j++)detail[p++]=capacity[j];
-        const char *suffix=" MiB";
+        const char *suffix=disks[selected].lba48?" MiB  LBA48":" MiB  LBA28";
         for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
         detail[p]=0;
-        yi_line(12,detail,0x1b);
+        yi_line(12,detail,disks[selected].lba48?0x2f:0x1b);
         yi_line(15,disks[selected].lba48?"                    ATA LBA48: full device capacity available":"                    Warning: LBA28 device; capacity is limited",disks[selected].lba48?0x2f:0x1e);
         yi_line(16,"                    Device selected for the next installer stage.",0x1f);
         yi_line(17,"                    No partitions or filesystems were changed.",0x1e);
