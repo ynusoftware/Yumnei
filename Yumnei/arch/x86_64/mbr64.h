@@ -80,6 +80,27 @@ static inline int yn_mbr_create_single_partition(uint8_t channel,uint8_t drive) 
 #define YN_INSTALL_CHUNK_SECTORS 32u
 #define YN_INSTALL_CHUNK_BYTES (YN_INSTALL_CHUNK_SECTORS * 512u)
 static uint8_t yn_install_readback[YN_INSTALL_CHUNK_BYTES] __attribute__((aligned(16)));
+static void yn_mbr_progress(const char *message,uint32_t done,uint32_t total) {
+    volatile uint16_t *vga=(volatile uint16_t *)0xb8000;
+    const uint8_t color=0x1fu;
+    const char *prefix="                    ";
+    unsigned x=0;
+    while(prefix[x] && x<80u){vga[20u*80u+x]=(uint16_t)(uint8_t)prefix[x]|((uint16_t)color<<8);x++;}
+    x=20u;
+    while(message[x-20u] && x<79u){vga[20u*80u+x]=(uint16_t)(uint8_t)message[x-20u]|((uint16_t)color<<8);x++;}
+    if(total) {
+        uint32_t percent=(uint32_t)(((uint64_t)done*100u)/total);
+        char digits[4];unsigned n=0;
+        if(!percent)digits[n++]='0';
+        else {char rev[4];unsigned r=0;while(percent&&r<4u){rev[r++]=(char)('0'+percent%10u);percent/=10u;}while(r)digits[n++]=rev[--r];}
+        const char *label="  ";
+        while(*label&&x<79u)vga[20u*80u+x++]=(uint16_t)(uint8_t)*label++|((uint16_t)color<<8);
+        for(unsigned i=0;i<n&&x<79u;i++)vga[20u*80u+x++]=(uint16_t)(uint8_t)digits[i]|((uint16_t)color<<8);
+        if(x<79u)vga[20u*80u+x++]=(uint16_t)'%'|((uint16_t)color<<8);
+    }
+    while(x<80u)vga[20u*80u+x++]=(uint16_t)' '|((uint16_t)color<<8);
+}
+
 
 /* Install a validated, prebuilt Limine/MBR disk image. The image contains a
    small ext2 root filesystem; the MBR partition is then expanded to the target
@@ -96,14 +117,17 @@ static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
     if(part[4]!=YN_MBR_PARTITION_TYPE || start!=YN_MBR_PARTITION_START ||
        !count || (uint64_t)start+count>image_sectors) return YN_MBR_ERR_IMAGE;
 
-    if(yn_ata64_init_device(channel,drive)!=0) return YN_MBR_ERR_DEVICE;
+    yn_mbr_progress("Initializing ATA disk...",0,0);
+    if(yn_ata64_init_device(channel,drive)!=0) { yn_mbr_progress("ATA initialization timed out/failed.",0,0); return YN_MBR_ERR_DEVICE; }
+    yn_mbr_progress("Checking disk capacity...",0,0);
     uint64_t total=yn_ata64_sector_count();
     if(total<image_sectors || total<=YN_MBR_PARTITION_START ||
        (!yn_ata64_has_lba48() && total>0x10000000ull))
         return YN_MBR_ERR_CAPACITY;
 
+    yn_mbr_progress("Reading existing disk metadata...",0,0);
     if(yn_ata64_read(0,1,yn_mbr_sector0)!=0 ||
-       yn_ata64_read(1,1,yn_mbr_sector1)!=0) return YN_MBR_ERR_READ;
+       yn_ata64_read(1,1,yn_mbr_sector1)!=0) { yn_mbr_progress("Disk metadata read failed.",0,0); return YN_MBR_ERR_READ; }
     if(yn_mbr_sector1[0]=='E' && yn_mbr_sector1[1]=='F' &&
        yn_mbr_sector1[2]=='I' && yn_mbr_sector1[3]==' ' &&
        yn_mbr_sector1[4]=='P' && yn_mbr_sector1[5]=='A' &&
@@ -115,20 +139,26 @@ static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
     }
 
     uint32_t done=0;
+    yn_mbr_progress("Writing and verifying image...",0,image_sectors);
     while(done<image_sectors) {
         uint32_t batch=image_sectors-done;
         if(batch>YN_INSTALL_CHUNK_SECTORS) batch=YN_INSTALL_CHUNK_SECTORS;
         const uint8_t *source=image+(size_t)done*512u;
-        if(yn_ata64_write(done,batch,source)!=0) return YN_MBR_ERR_WRITE;
-        if(yn_ata64_read(done,batch,yn_install_readback)!=0) return YN_MBR_ERR_VERIFY;
+        if(yn_ata64_write(done,batch,source)!=0) { yn_mbr_progress("Disk write failed.",done,image_sectors); return YN_MBR_ERR_WRITE; }
+        if(yn_ata64_read(done,batch,yn_install_readback)!=0) { yn_mbr_progress("Read-back failed.",done,image_sectors); return YN_MBR_ERR_VERIFY; }
         for(uint32_t i=0;i<batch*512u;i++)
-            if(yn_install_readback[i]!=source[i]) return YN_MBR_ERR_VERIFY;
+            if(yn_install_readback[i]!=source[i]) { yn_mbr_progress("Read-back mismatch.",done,image_sectors); return YN_MBR_ERR_VERIFY; }
         done+=batch;
+        yn_mbr_progress("Writing/verifying image...",done,image_sectors);
     }
 
     /* Preserve Limine's MBR boot code and embedded BIOS stage while replacing
        the image-sized partition entry with one spanning the selected disk. */
-    return yn_mbr_create_single_partition(channel,drive);
+    yn_mbr_progress("Finalizing MBR partition table...",image_sectors,image_sectors);
+    int result=yn_mbr_create_single_partition(channel,drive);
+    if(result==YN_MBR_OK) yn_mbr_progress("Installation completed.",image_sectors,image_sectors);
+    else yn_mbr_progress("Partition table finalization failed.",image_sectors,image_sectors);
+    return result;
 }
 
 #endif
