@@ -41,7 +41,7 @@ for file in limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin BOOTX64.EFI; d
 done
 
 optional_ia32_efi="$(find "${ASSET_DIR}" -type f -name BOOTIA32.EFI -print -quit)"
-if [[ -n "${optional_ia32_efi}" ]]; then
+if [[ -n "${optional_ia32_efi}" && "${optional_ia32_efi}" != "${LIMINE_DIR}/BOOTIA32.EFI" ]]; then
     cp "${optional_ia32_efi}" "${LIMINE_DIR}/BOOTIA32.EFI"
 fi
 
