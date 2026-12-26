@@ -8,7 +8,7 @@ DISK_IMAGE := yumnei-hdd.img
 ROOTFS_DIR := $(BUILD_DIR)/rootfs
 STAGING := $(BUILD_DIR)/iso
 LIMINE_DIR ?= ../tools/limine
-LIMINE_BIN = $(LIMINE_DIR)/limine
+LIMINE_BIN = ../tools/limine-host.exe
 LIMINE_BIOS_CD = $(LIMINE_DIR)/limine-bios-cd.bin
 LIMINE_UEFI_CD = $(LIMINE_DIR)/limine-uefi-cd.bin
 CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -I. -Iinclude
