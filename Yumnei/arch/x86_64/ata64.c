@@ -1,14 +1,16 @@
 #include "ata64.h"
 
-#define ATA_DATA 0x1f0u
-#define ATA_COUNT 0x1f2u
-#define ATA_LBA0 0x1f3u
-#define ATA_LBA1 0x1f4u
-#define ATA_LBA2 0x1f5u
-#define ATA_DRIVE 0x1f6u
-#define ATA_STATUS 0x1f7u
-#define ATA_COMMAND 0x1f7u
-#define ATA_CONTROL 0x3f6u
+static uint16_t ata_io=0x1f0u;
+static uint16_t ata_control=0x3f6u;
+#define ATA_DATA (ata_io)
+#define ATA_COUNT (ata_io+2u)
+#define ATA_LBA0 (ata_io+3u)
+#define ATA_LBA1 (ata_io+4u)
+#define ATA_LBA2 (ata_io+5u)
+#define ATA_DRIVE (ata_io+6u)
+#define ATA_STATUS (ata_io+7u)
+#define ATA_COMMAND (ata_io+7u)
+#define ATA_CONTROL (ata_control)
 #define ST_ERR 0x01u
 #define ST_DRQ 0x08u
 #define ST_DF 0x20u
@@ -40,6 +42,7 @@ int yn_ata64_init_device(uint8_t channel,uint8_t drive){
     /* This initial PIO implementation supports both legacy IDE channels. */
     uint16_t io=channel?0x170u:0x1f0u;
     uint16_t control=channel?0x376u:0x3f6u;
+    ata_io=io;ata_control=control;
     sectors=0;lba48_supported=0;
     selected_drive=(uint8_t)((channel<<1)|drive);
     outb((uint16_t)(io+6u),(uint8_t)(0xa0u|(drive<<4))); 
@@ -77,7 +80,7 @@ static int select_lba(uint64_t lba,uint16_t count,uint8_t command){
     if(!count||!sectors||lba>=sectors||(uint64_t)count>sectors-lba)return -1;
     if(wait_not_busy()!=0)return -1;
     outb(ATA_DRIVE,(uint8_t)(0xe0u|((selected_drive&1u)<<4)));delay400();
-    if(lba48_supported&&lba>0x0fffffffu){
+    if(lba48_supported){
         outb(ATA_COUNT,(uint8_t)(count>>8));
         outb(ATA_LBA0,(uint8_t)(lba>>24));
         outb(ATA_LBA1,(uint8_t)(lba>>32));
