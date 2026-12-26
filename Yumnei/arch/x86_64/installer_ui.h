@@ -47,8 +47,7 @@ static void yi_screen(unsigned page,unsigned choice,
             yi_line(13,"                    This build probes legacy IDE channels only.",0x1f);
         }else{
             for(unsigned i=0;i<disk_count;i++){
-                unsigned row=10u+i*3u;
-                yi_line(row,(i==choice?"                  > ":"                    "),i==choice?0x3f:0x1f);
+                unsigned row=9u+i*3u;
                 yi_line(row,(i==choice?"                  > ":"                    "),i==choice?0x3f:0x1f);
                 yi_line(row+1u,disks[i].model[0]?disks[i].model:"ATA disk (model unavailable)",i==choice?0x3f:0x1f);
                 char capacity[16];
@@ -64,7 +63,7 @@ static void yi_screen(unsigned page,unsigned choice,
                 yi_line(row+2u,detail,0x1b);
             }
         }
-        yi_line(20,"                    Read-only scan. No disk data was changed.",0x1e);
+        yi_line(21,"                    Read-only scan. No disk data was changed.",0x1e);
     }else if(page==2&&selected<disk_count){
         yi_line(7,"                    Disk selected",0x1f);
         yi_line(10,disks[selected].model[0]?disks[selected].model:"ATA disk (model unavailable)",0x3f);
@@ -81,7 +80,7 @@ static void yi_screen(unsigned page,unsigned choice,
         yi_line(17,"                    No partitions or filesystems were changed.",0x1e);
     }
 
-    yi_line(22,"          Up/Down: Select   Enter: Confirm   Esc: Back",0x1b);
+    yi_line(23,"          Up/Down: Select   Enter: Confirm   Esc: Back",0x1b);
 }
 
 static void yn_installer_ui(void){
