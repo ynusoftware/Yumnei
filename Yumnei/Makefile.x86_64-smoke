@@ -51,10 +51,11 @@ check: $(OUT)
 limine-tools:
 	bash ../tools/fetch-limine.sh
 
-$(ISO): $(OUT) $(LIMINE_CONFIG) limine-tools
+$(ISO): $(OUT) $(LIMINE_CONFIG) limine-tools $(INSTALLER_IMAGE)
 	rm -rf $(STAGING)
 	mkdir -p $(STAGING)/boot $(STAGING)/EFI/BOOT
 	cp $(OUT) $(STAGING)/boot/krnl.elf
+	@if [ -n "$(INSTALLER_IMAGE)" ]; then cp "$(INSTALLER_IMAGE)" "$(STAGING)/boot/install.img"; fi
 	cp $(LIMINE_CONFIG) $(STAGING)/boot/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(STAGING)/boot/limine-bios.sys
 	cp $(LIMINE_BIOS_CD) $(STAGING)/boot/limine-bios-cd.bin
@@ -66,8 +67,11 @@ $(ISO): $(OUT) $(LIMINE_CONFIG) limine-tools
 iso: $(ISO)
 
 .PHONY: installer-iso
-installer-iso:
-	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf
+installer-iso: limine-tools
+	$(MAKE) -f Makefile.x86_64-smoke rootfs
+	$(MAKE) -f Makefile.x86_64-smoke build-x86_64/yumnei-x86_64.elf
+	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
+	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf INSTALLER_IMAGE=build-x86_64/installer-disk.img
 
 rootfs:
 	mkdir -p $(ROOTFS_DIR)
