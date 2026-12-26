@@ -37,13 +37,24 @@ def write_mbr(image: pathlib.Path) -> None:
 
 
 def resolve_mke2fs() -> list[str]:
+    # Prefer an explicitly configured e2fsprogs build, then the project-local
+    # MSYS2 wrapper used by the Yumnei development environment.
     e2fsprogs = os.environ.get("E2FSPROGS") or shutil.which("e2fsprogs")
     if e2fsprogs:
         return [e2fsprogs, "--unpin-program=mke2fs"]
+
+    local_tools = pathlib.Path(__file__).resolve().parents[2] / ".tools" / "bin"
+    for candidate in (local_tools / "mke2fs", local_tools / "mke2fs.exe"):
+        if candidate.is_file():
+            return [str(candidate)]
+
     mke2fs = shutil.which("mke2fs")
     if mke2fs:
         return [mke2fs]
-    raise RuntimeError("mke2fs not found; set E2FSPROGS to the e2fsprogs executable")
+    raise RuntimeError(
+        "mke2fs not found; install/provide e2fsprogs, add mke2fs to PATH, "
+        "or place the project wrapper at ../.tools/bin/mke2fs"
+    )
 
 
 def format_partition(image: pathlib.Path, root: pathlib.Path, filesystem_uuid: str) -> None:
