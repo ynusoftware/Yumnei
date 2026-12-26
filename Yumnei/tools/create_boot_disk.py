@@ -26,13 +26,13 @@ def write_mbr(image: pathlib.Path) -> None:
         mbr[446:462] = struct.pack(
             "<B3sB3sII",
             0x80,
-            b"\\x00\\x02\\x00",
+            b"\x00\x02\x00",
             PARTITION_TYPE_LINUX,
-            b"\\xfe\\xff\\xff",
+            b"\xfe\xff\xff",
             FIRST_PARTITION_LBA,
             partition_sectors,
         )
-        mbr[510:512] = b"\\x55\\xaa"
+        mbr[510:512] = b"\x55\xaa"
         output.write(mbr)
 
 
