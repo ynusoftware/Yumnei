@@ -70,20 +70,34 @@ def format_partition(image: pathlib.Path, root: pathlib.Path, filesystem_uuid: s
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build a bootable Yumnei hard-drive image.")
     parser.add_argument("--overwrite", action="store_true", help="replace the generated output image")
-    parser.add_argument("--data-only", action="store_true", help="create an ext2 root disk for an already-booted kernel (do not install BIOS GRUB)")
+    parser.add_argument("--data-only", action="store_true", help="create an ext2 root disk for an already-booted kernel")
+    parser.add_argument("--limine", action="store_true", help="install Limine BIOS boot files and boot code instead of GRUB")
+    parser.add_argument("--limine-dir", type=pathlib.Path, help="directory containing the Limine host utility and BIOS files")
+    parser.add_argument("--limine-config", type=pathlib.Path, help="Limine configuration to install as /boot/limine.conf")
     parser.add_argument("--rootfs", type=pathlib.Path, help="copy this staged Yumnei root filesystem into the ext2 partition")
     parser.add_argument("output", type=pathlib.Path)
     parser.add_argument("kernel", type=pathlib.Path)
     parser.add_argument("grub_config", type=pathlib.Path)
     args = parser.parse_args()
 
-    required_tools = ("grub-install",) if not args.data_only else ()
-    missing = [tool for tool in required_tools if shutil.which(tool) is None]
-    if missing:
-        parser.error("missing required tools: " + ", ".join(missing))
-    for path in (args.kernel, args.grub_config):
-        if not path.is_file():
-            parser.error(f"input file not found: {path}")
+    if args.limine:
+        limine_config = args.limine_config or args.grub_config
+        if args.limine_dir is None:
+            parser.error("--limine requires --limine-dir")
+        for required in (args.limine_dir / "limine", args.limine_dir / "limine-bios.sys"):
+            if not required.is_file():
+                parser.error(f"Limine file not found: {required}")
+        if not limine_config.is_file():
+            parser.error(f"Limine configuration not found: {limine_config}")
+    else:
+        required_tools = ("grub-install",) if not args.data_only else ()
+        missing = [tool for tool in required_tools if shutil.which(tool) is None]
+        if missing:
+            parser.error("missing required tools: " + ", ".join(missing))
+        if not args.grub_config.is_file():
+            parser.error(f"input file not found: {args.grub_config}")
+    if not args.kernel.is_file():
+        parser.error(f"input file not found: {args.kernel}")
     if args.rootfs is not None and not args.rootfs.is_dir():
         parser.error(f"root filesystem directory not found: {args.rootfs}")
     if args.output.exists() and not args.overwrite:
@@ -101,7 +115,12 @@ def main() -> int:
         grub_dir = boot / "grub"
         grub_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.kernel, boot / "krnl.elf")
-        shutil.copyfile(args.grub_config, grub_dir / "grub.cfg")
+        if args.limine:
+            limine_config = args.limine_config or args.grub_config
+            shutil.copyfile(limine_config, boot / "limine.conf")
+            shutil.copyfile(args.limine_dir / "limine-bios.sys", boot / "limine-bios.sys")
+        else:
+            shutil.copyfile(args.grub_config, grub_dir / "grub.cfg")
 
         with image.open("wb") as output:
             output.truncate(IMAGE_SIZE)
@@ -109,7 +128,10 @@ def main() -> int:
 
         filesystem_uuid = str(uuid.uuid4())
         format_partition(image, root, filesystem_uuid)
-        if not args.data_only:
+        if args.limine:
+            # The ext2 volume contains the Limine config and BIOS second stage.
+            run(str(args.limine_dir / "limine"), "bios-install", str(image))
+        elif not args.data_only:
             run(
                 "grub-install",
                 "--target=i386-pc",
