@@ -8,7 +8,12 @@ DISK_IMAGE := yumnei-hdd.img
 ROOTFS_DIR := $(BUILD_DIR)/rootfs
 STAGING := $(BUILD_DIR)/iso
 LIMINE_DIR ?= ../tools/limine
-LIMINE_BIN = ../tools/limine-host.exe
+HOST_UNAME := $(shell uname -s 2>/dev/null)
+ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(HOST_UNAME)))
+LIMINE_HOST_TOOL = $(LIMINE_DIR)/limine.exe
+else
+LIMINE_HOST_TOOL = $(LIMINE_DIR)/limine
+endif
 LIMINE_BIOS_CD = $(LIMINE_DIR)/limine-bios-cd.bin
 LIMINE_UEFI_CD = $(LIMINE_DIR)/limine-uefi-cd.bin
 CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -I. -Iinclude
@@ -26,8 +31,6 @@ OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
 
 .PHONY: all check limine-tools iso rootfs disk demo-yex demo-disk run run-demo run-disk test clean install-image
-
-# The normal system build now produces the 64-bit Yumnei V2.1 boot media.
 all: install-image
 
 $(BUILD_DIR):
@@ -62,7 +65,7 @@ $(ISO): $(OUT) $(LIMINE_CONFIG) limine-tools $(INSTALLER_IMAGE)
 	cp $(LIMINE_UEFI_CD) $(STAGING)/boot/limine-uefi-cd.bin
 	cp $(LIMINE_DIR)/BOOTX64.EFI $(STAGING)/EFI/BOOT/BOOTX64.EFI
 	xorriso -as mkisofs -R -r -J -b boot/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus -apm-block-size 2048 --efi-boot boot/limine-uefi-cd.bin --efi-boot-part --efi-boot-image --protective-msdos-label $(STAGING) -o $@
-	$(LIMINE_BIN) bios-install $@
+	$(LIMINE_HOST_TOOL) bios-install $@
 
 iso: $(ISO)
 
@@ -70,7 +73,7 @@ iso: $(ISO)
 installer-iso: limine-tools
 	$(MAKE) -f Makefile.x86_64-smoke rootfs
 	$(MAKE) -f Makefile.x86_64-smoke build-x86_64/yumnei-x86_64.elf
-	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-tool ../tools/limine-host.exe --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
+	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-tool $(LIMINE_HOST_TOOL) --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
 	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf INSTALLER_IMAGE=build-x86_64/installer-disk.img
 
 rootfs:
