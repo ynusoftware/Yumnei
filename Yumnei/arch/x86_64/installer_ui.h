@@ -127,7 +127,7 @@ static void yn_installer_ui(void){
             else choice=(choice+1u)%disk_count;
         }else if(page==3&&(k==8||k==127)){
             if(yi_erase_length){yi_erase_input[--yi_erase_length]=0;}
-        }else if(page==3&&k=='\n'||page==3&&k=='\r'){
+        }else if(page==3&&(k=='\n'||k=='\r')){
             if(yi_erase_length==5u&&yi_erase_input[0]=='E'&&yi_erase_input[1]=='R'&&
                yi_erase_input[2]=='A'&&yi_erase_input[3]=='S'&&yi_erase_input[4]=='E'){
                 int result=yn_mbr_create_single_partition(disks[selected].channel,disks[selected].drive);
