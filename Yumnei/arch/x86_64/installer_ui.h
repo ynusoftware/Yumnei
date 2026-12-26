@@ -15,8 +15,8 @@ static void yi_line(unsigned y,const char *s,uint8_t color){
     }
 }
 
-static void yi_number(char *out,uint32_t value){
-    char reverse[11];
+static void yi_number(char *out,uint64_t value){
+    char reverse[21];
     unsigned n=0;
     if(!value){out[0]='0';out[1]=0;return;}
     while(value&&n<sizeof(reverse)){
@@ -61,6 +61,8 @@ static void yi_screen(unsigned page,unsigned choice,
                 for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
                 detail[p]=0;
                 yi_line(row+2u,detail,0x1b);
+                if(disks[i].lba48)yi_line(row+3u,"                    ATA LBA48 supported",0x2f);
+                else yi_line(row+3u,"                    LBA28 only (128 GiB limit)",0x1e);
             }
         }
         yi_line(21,"                    Read-only scan. No disk data was changed.",0x1e);
@@ -76,7 +78,8 @@ static void yi_screen(unsigned page,unsigned choice,
         for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
         detail[p]=0;
         yi_line(12,detail,0x1b);
-        yi_line(15,"                    Device selected for the next installer stage.",0x1f);
+        yi_line(15,disks[selected].lba48?"                    ATA LBA48: full device capacity available":"                    Warning: LBA28 device; capacity is limited",disks[selected].lba48?0x2f:0x1e);
+        yi_line(16,"                    Device selected for the next installer stage.",0x1f);
         yi_line(17,"                    No partitions or filesystems were changed.",0x1e);
     }
 
