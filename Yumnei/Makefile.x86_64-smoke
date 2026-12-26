@@ -8,10 +8,14 @@ DISK_IMAGE := yumnei-hdd.img
 ROOTFS_DIR := $(BUILD_DIR)/rootfs
 STAGING := $(BUILD_DIR)/iso
 LIMINE_DIR ?= ../tools/limine
-LIMINE_BIN = $(LIMINE_DIR)/limine
+LIMINE_BIN = ../tools/limine-host.exe
 LIMINE_BIOS_CD = $(LIMINE_DIR)/limine-bios-cd.bin
 LIMINE_UEFI_CD = $(LIMINE_DIR)/limine-uefi-cd.bin
 CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -I. -Iinclude
+ifeq ($(INSTALLER_BUILD),1)
+CFLAGS += -DYUMNEI_INSTALLER
+endif
+LIMINE_CONFIG ?= ../iso/boot/limine/limine.conf
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie
 LDFLAGS := -m elf_x86_64 -nostdlib -static -T linker64.ld
 
@@ -47,11 +51,12 @@ check: $(OUT)
 limine-tools:
 	bash ../tools/fetch-limine.sh
 
-$(ISO): $(OUT) ../iso/boot/limine/limine.conf limine-tools
+$(ISO): $(OUT) $(LIMINE_CONFIG) limine-tools $(INSTALLER_IMAGE)
 	rm -rf $(STAGING)
 	mkdir -p $(STAGING)/boot $(STAGING)/EFI/BOOT
 	cp $(OUT) $(STAGING)/boot/krnl.elf
-	cp ../iso/boot/limine/limine.conf $(STAGING)/boot/limine.conf
+	@if [ -n "$(INSTALLER_IMAGE)" ]; then cp "$(INSTALLER_IMAGE)" "$(STAGING)/boot/install.img"; fi
+	cp $(LIMINE_CONFIG) $(STAGING)/boot/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(STAGING)/boot/limine-bios.sys
 	cp $(LIMINE_BIOS_CD) $(STAGING)/boot/limine-bios-cd.bin
 	cp $(LIMINE_UEFI_CD) $(STAGING)/boot/limine-uefi-cd.bin
@@ -60,6 +65,13 @@ $(ISO): $(OUT) ../iso/boot/limine/limine.conf limine-tools
 	$(LIMINE_BIN) bios-install $@
 
 iso: $(ISO)
+
+.PHONY: installer-iso
+installer-iso: limine-tools
+	$(MAKE) -f Makefile.x86_64-smoke rootfs
+	$(MAKE) -f Makefile.x86_64-smoke build-x86_64/yumnei-x86_64.elf
+	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-tool ../tools/limine-host.exe --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
+	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf INSTALLER_IMAGE=build-x86_64/installer-disk.img
 
 rootfs:
 	mkdir -p $(ROOTFS_DIR)

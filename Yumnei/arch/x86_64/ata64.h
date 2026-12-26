@@ -1,9 +1,10 @@
 #ifndef YUMNEI_ATA64_H
 #define YUMNEI_ATA64_H
-#include <stddef.h>
 #include <stdint.h>
 int yn_ata64_init(void);
-uint32_t yn_ata64_sector_count(void);
-int yn_ata64_read(uint32_t lba, uint32_t sectors, void *buffer);
-int yn_ata64_write(uint32_t lba, uint32_t sectors, const void *buffer);
+int yn_ata64_init_device(uint8_t channel,uint8_t drive);
+uint64_t yn_ata64_sector_count(void);
+int yn_ata64_has_lba48(void);
+int yn_ata64_read(uint64_t lba,uint32_t sectors,void *buffer);
+int yn_ata64_write(uint64_t lba,uint32_t sectors,const void *buffer);
 #endif

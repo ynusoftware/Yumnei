@@ -34,22 +34,28 @@ for file in limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin BOOTX64.EFI; d
         echo "error: Limine binary release is missing ${file}" >&2
         exit 1
     fi
-    cp "${source_file}" "${LIMINE_DIR}/${file}"
+    target_file="${LIMINE_DIR}/${file}"
+    if [[ "${source_file}" != "${target_file}" ]]; then
+        cp "${source_file}" "${target_file}"
+    fi
 done
 
 optional_ia32_efi="$(find "${ASSET_DIR}" -type f -name BOOTIA32.EFI -print -quit)"
-if [[ -n "${optional_ia32_efi}" ]]; then
+if [[ -n "${optional_ia32_efi}" && "${optional_ia32_efi}" != "${LIMINE_DIR}/BOOTIA32.EFI" ]]; then
     cp "${optional_ia32_efi}" "${LIMINE_DIR}/BOOTIA32.EFI"
 fi
 
-if [[ ! -x "${LIMINE_DIR}/limine" ]]; then
+# The extracted archive may contain a directory named "limine". Never
+# use -x alone here: directories are executable on POSIX systems.
+tool="$(find "${ASSET_DIR}" -type f \( -name limine -o -name limine.exe \) -print -quit)"
+if [[ -z "${tool}" ]]; then
     make -C "${ASSET_DIR}"
-    tool="$(find "${ASSET_DIR}" -type f -name limine -perm -u+x -print -quit)"
-    if [[ -z "${tool}" ]]; then
-        echo "error: building Limine did not produce the limine host utility" >&2
-        exit 1
-    fi
-    cp "${tool}" "${LIMINE_DIR}/limine"
+    tool="$(find "${ASSET_DIR}" -type f \( -name limine -o -name limine.exe \) -print -quit)"
 fi
+if [[ -z "${tool}" ]]; then
+    echo "error: Limine host utility was not found after building the release sources" >&2
+    exit 1
+fi
+cp "${tool}" "${ROOT_DIR}/tools/limine-host.exe"
 
 echo "Limine ${LIMINE_VERSION} is ready in tools/limine."

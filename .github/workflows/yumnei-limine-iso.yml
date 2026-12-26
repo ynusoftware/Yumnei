@@ -36,3 +36,10 @@ jobs:
           test -s yumnei-hdd.img
           file build-x86_64/yumnei-x86_64.elf
           grep -q 'Yumnei V2.1 (x86-64)' ../iso/boot/limine/limine.conf
+      - name: Build and verify the x86-64 installer ISO
+        working-directory: Yumnei
+        run: |
+          make -f Makefile.x86_64-smoke installer-iso
+          test -s yumnei-installer-x86_64.iso
+          test -s build-x86_64/installer-disk.img
+          file build-x86_64-installer/yumnei-x86_64.elf

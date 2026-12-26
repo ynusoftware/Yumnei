@@ -5,11 +5,15 @@
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include "rootfs64.h"
+#ifdef YUMNEI_INSTALLER
+#include "installer_ui.h"
+#endif
 #include "user_exec64.h"
 #include "../../kernel/user/yex.h"
 
 #define MB2_BOOT_MAGIC 0x36d76289u
 #define MB2_TAG_END 0u
+#define MB2_TAG_MODULE 3u
 #define MB2_TAG_MMAP 6u
 #define MB2_MAX_INFO_SIZE (1024u * 1024u)
 #define BOOTSTRAP_IDENTITY_LIMIT (1ull << 30)
@@ -21,6 +25,38 @@ struct mb2_info_header { uint32_t total_size; uint32_t reserved; };
 struct mb2_tag { uint32_t type; uint32_t size; };
 struct mb2_mmap_tag { uint32_t type,size,entry_size,entry_version; };
 struct mb2_mmap_entry { uint64_t base,length; uint32_t type,reserved; } __attribute__((packed));
+
+struct mb2_module_tag { uint32_t type,size,start,end; } __attribute__((packed));
+
+/* The installer ISO carries exactly one raw, prebuilt target-disk image as a
+   Multiboot2 module. Only low identity-mapped memory is accepted. */
+static int find_installer_module(uint32_t address,const uint8_t **module,uint32_t *length){
+    if(!address||(address&7u)||(uint64_t)address+8u>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+    const struct mb2_info_header *info=(const struct mb2_info_header *)(uintptr_t)address;
+    uint32_t total=info->total_size;
+    if(total<16u||total>MB2_MAX_INFO_SIZE||(uint64_t)address+total>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+    const uint8_t *bytes=(const uint8_t *)(uintptr_t)address;
+    uint32_t offset=8u;int found=0;
+    while(offset<=total-8u){
+        const struct mb2_tag *tag=(const struct mb2_tag *)(bytes+offset);
+        if(tag->size<8u||tag->size>total-offset)return -1;
+        if(tag->type==MB2_TAG_END)break;
+        if(tag->type==MB2_TAG_MODULE){
+            if(found||tag->size<17u)return -1;
+            const struct mb2_module_tag *m=(const struct mb2_module_tag *)tag;
+            if(m->end<=m->start||m->start>=BOOTSTRAP_IDENTITY_LIMIT||
+               m->end>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+            *module=(const uint8_t *)(uintptr_t)m->start;
+            *length=m->end-m->start;
+            found=1;
+        }
+        uint32_t aligned=(tag->size+7u)&~7u;
+        if(aligned<tag->size||aligned>total-offset)return -1;
+        offset+=aligned;
+    }
+    return found?0:-1;
+}
+
 
 void yn_console_write(const char *data,size_t length){if(!data)return;for(size_t i=0;i<length;i++)console_write_char(data[i]);}
 static char keyboard_read_char(void) { return keyboard_getchar(); }
@@ -719,6 +755,14 @@ void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");
     if(parse_multiboot2_memory_map(multiboot_info)!=0){console_write("Yumnei: unsafe boot memory map.\n");for(;;)__asm__ volatile("cli; hlt");}
+#ifdef YUMNEI_INSTALLER
+    const uint8_t *install_image=NULL;uint32_t install_image_size=0;
+    if(find_installer_module(multiboot_info,&install_image,&install_image_size)!=0){
+        console_write("Yumnei installer: installation image module missing or outside mapped memory.\\n");
+    }
+    yn_installer_ui(install_image,install_image_size);
+    for(;;)__asm__ volatile("cli; hlt");
+#endif
     console_write("Yumnei: probing primary-master disk and mounting ext2 root...\n");
     if(yn_rootfs_init()!=0){console_write("Yumnei: fatal: cannot mount ext2 root filesystem. Attach a Yumnei disk image.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: mounted ext2 root; /exf and /home/root available.\n");
