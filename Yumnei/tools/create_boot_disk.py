@@ -43,7 +43,7 @@ def resolve_mke2fs() -> list[str]:
     if e2fsprogs:
         return [e2fsprogs, "--unpin-program=mke2fs"]
 
-    local_tools = pathlib.Path(__file__).resolve().parents[2] / ".tools" / "bin"
+    local_tools = pathlib.Path(__file__).resolve().parents[1] / ".tools" / "bin"
     for candidate in (local_tools / "mke2fs", local_tools / "mke2fs.exe"):
         if candidate.is_file():
             return [str(candidate)]
@@ -53,7 +53,7 @@ def resolve_mke2fs() -> list[str]:
         return [mke2fs]
     raise RuntimeError(
         "mke2fs not found; install/provide e2fsprogs, add mke2fs to PATH, "
-        "or place the project wrapper at ../.tools/bin/mke2fs"
+        "or place the project wrapper at .tools/bin/mke2fs inside the Yumnei directory"
     )
 
 
