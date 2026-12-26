@@ -70,7 +70,7 @@ iso: $(ISO)
 installer-iso: limine-tools
 	$(MAKE) -f Makefile.x86_64-smoke rootfs
 	$(MAKE) -f Makefile.x86_64-smoke build-x86_64/yumnei-x86_64.elf
-	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
+	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-tool ../tools/limine-host.exe --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
 	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf INSTALLER_IMAGE=build-x86_64/installer-disk.img
 
 rootfs:
