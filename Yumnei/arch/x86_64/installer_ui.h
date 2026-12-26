@@ -59,16 +59,19 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
         for(unsigned j=0;capacity[j];j++)detail[p++]=capacity[j];
         const char *suffix=" MiB";for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
         detail[p]=0;yi_line(11,detail,0x2f);
-        if(image){
+        if(image&&disks[selected].channel==0u&&disks[selected].drive==0u){
             yi_line(13,"                    Install image: validated Limine + ext2 disk image.",0x2f);
             char size[24];yi_number(size,image_size/1048576u);
             char image_line[64]="                    Image size: ";p=32u;
             for(unsigned j=0;size[j];j++)image_line[p++]=size[j];
             const char *mib=" MiB";for(unsigned j=0;mib[j];j++)image_line[p++]=mib[j];
             image_line[p]=0;yi_line(14,image_line,0x2f);
-            yi_line(16,"                    The root filesystem image is initially 64 MiB.",0x1e);
+            yi_line(16,"                    The initial ext2 filesystem is about 63 MiB.",0x1e);
             yi_line(17,"                    The MBR partition will span the selected disk.",0x1e);
             yi_line(19,"                    Existing data on this disk will be overwritten.",0x4f);
+        }else if(image){
+            yi_line(13,"                    This kernel currently boots rootfs from primary-master.",0x1e);
+            yi_line(15,"                    Select the primary-master disk to install a bootable system.",0x4f);
         }else{
             yi_line(13,"                    ERROR: install image missing or invalid.",0x4f);
             yi_line(15,"                    Rebuild the installer ISO with its image module.",0x1e);
@@ -134,7 +137,7 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
         }else if(k=='\n'||k=='\r'){
             if(page==0&&choice==0){page=1;choice=0;}
             else if(page==1&&disk_count){selected=choice;page=2;}
-            else if(page==2&&image){page=3;yi_confirm_length=0;yi_confirm_input[0]=0;}
+            else if(page==2&&image&&disks[selected].channel==0u&&disks[selected].drive==0u){page=3;yi_confirm_length=0;yi_confirm_input[0]=0;}
             else if(page==0&&choice==1){page=0;choice=1;}
         }else continue;
         yi_screen(page,choice,disks,disk_count,selected,image,image_size);
