@@ -34,7 +34,10 @@ for file in limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin BOOTX64.EFI; d
         echo "error: Limine binary release is missing ${file}" >&2
         exit 1
     fi
-    cp "${source_file}" "${LIMINE_DIR}/${file}"
+    target_file="${LIMINE_DIR}/${file}"
+    if [[ "${source_file}" != "${target_file}" ]]; then
+        cp "${source_file}" "${target_file}"
+    fi
 done
 
 optional_ia32_efi="$(find "${ASSET_DIR}" -type f -name BOOTIA32.EFI -print -quit)"
