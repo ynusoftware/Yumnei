@@ -35,7 +35,7 @@ static inline void yn_mbr_put32(uint8_t *p, uint32_t value) {
 static inline int yn_mbr_create_single_partition(uint8_t channel,uint8_t drive) {
     if (yn_ata64_init_device(channel,drive)!=0) return YN_MBR_ERR_DEVICE;
     uint64_t total=yn_ata64_sector_count();
-    if (total <= YN_MBR_PARTITION_START || !yn_ata64_has_lba48() && total > 0x10000000ull)
+    if (total <= YN_MBR_PARTITION_START || (!yn_ata64_has_lba48() && total > 0x10000000ull))
         return YN_MBR_ERR_CAPACITY;
     if (yn_ata64_read(0,1,yn_mbr_sector0)!=0 ||
         yn_ata64_read(1,1,yn_mbr_sector1)!=0) return YN_MBR_ERR_READ;
