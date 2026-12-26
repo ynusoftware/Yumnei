@@ -147,8 +147,16 @@ def main() -> int:
         shutil.copyfile(args.kernel, boot / "krnl.elf")
         if args.limine:
             limine_config = args.limine_config or args.grub_config
+            bios_stage3 = args.limine_dir / "limine-bios.sys"
+            # Keep Stage 3 in every documented Limine BIOS search location.
+            # This also makes the disk image resilient to path-scanning
+            # differences between Limine builds and filesystem drivers.
             shutil.copyfile(limine_config, boot / "limine.conf")
-            shutil.copyfile(args.limine_dir / "limine-bios.sys", boot / "limine-bios.sys")
+            shutil.copyfile(bios_stage3, root / "limine-bios.sys")
+            shutil.copyfile(bios_stage3, boot / "limine-bios.sys")
+            limine_boot = boot / "limine"
+            limine_boot.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(bios_stage3, limine_boot / "limine-bios.sys")
         else:
             shutil.copyfile(args.grub_config, grub_dir / "grub.cfg")
 
