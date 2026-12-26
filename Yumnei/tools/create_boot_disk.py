@@ -26,13 +26,13 @@ def write_mbr(image: pathlib.Path) -> None:
         mbr[446:462] = struct.pack(
             "<B3sB3sII",
             0x80,
-            b"\x00\x02\x00",
+            b"\\x00\\x02\\x00",
             PARTITION_TYPE_LINUX,
-            b"\xfe\xff\xff",
+            b"\\xfe\\xff\\xff",
             FIRST_PARTITION_LBA,
             partition_sectors,
         )
-        mbr[510:512] = b"\x55\xaa"
+        mbr[510:512] = b"\\x55\\xaa"
         output.write(mbr)
 
 
@@ -46,6 +46,16 @@ def resolve_mke2fs() -> list[str]:
     local_tools = pathlib.Path(__file__).resolve().parents[1] / ".tools" / "bin"
     for candidate in (local_tools / "mke2fs", local_tools / "mke2fs.exe"):
         if candidate.is_file():
+            # On Windows, Python cannot execute a Bash script directly (WinError
+            # 193). Launch the project wrapper through the MSYS2/Git Bash shell.
+            if os.name == "nt" and candidate.suffix.lower() != ".exe":
+                bash = shutil.which("bash")
+                if bash is None:
+                    raise RuntimeError(
+                        f"found {candidate}, but bash is not on PATH; "
+                        "add MSYS2 CLANG64's usr/bin directory to PATH"
+                    )
+                return [bash, str(candidate)]
             return [str(candidate)]
 
     mke2fs = shutil.which("mke2fs")
