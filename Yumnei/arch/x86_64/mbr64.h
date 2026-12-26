@@ -14,7 +14,8 @@ enum yn_mbr_result {
     YN_MBR_ERR_READ = -3,
     YN_MBR_ERR_GPT = -4,
     YN_MBR_ERR_WRITE = -5,
-    YN_MBR_ERR_VERIFY = -6
+    YN_MBR_ERR_VERIFY = -6,
+    YN_MBR_ERR_IMAGE = -7
 };
 
 static uint8_t yn_mbr_sector0[512] __attribute__((aligned(2)));
@@ -74,4 +75,59 @@ static inline int yn_mbr_create_single_partition(uint8_t channel,uint8_t drive) 
         if (yn_mbr_verify[i]!=yn_mbr_sector0[i]) return YN_MBR_ERR_VERIFY;
     return YN_MBR_OK;
 }
+
+#define YN_INSTALL_CHUNK_SECTORS 32u
+#define YN_INSTALL_CHUNK_BYTES (YN_INSTALL_CHUNK_SECTORS * 512u)
+static uint8_t yn_install_readback[YN_INSTALL_CHUNK_BYTES] __attribute__((aligned(16)));
+
+/* Install a validated, prebuilt Limine/MBR disk image. The image contains a
+   small ext2 root filesystem; the MBR partition is then expanded to the target
+   disk's supported MBR capacity. Every written chunk is read back and checked. */
+static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
+                                       const uint8_t *image,uint32_t image_bytes) {
+    if(!image || image_bytes<((YN_MBR_PARTITION_START+16u)*512u) ||
+       (image_bytes%512u)!=0u) return YN_MBR_ERR_IMAGE;
+    uint32_t image_sectors=image_bytes/512u;
+    if(image[510]!=0x55u || image[511]!=0xaau) return YN_MBR_ERR_IMAGE;
+    const uint8_t *part=image+446u;
+    uint32_t start=yn_mbr_get32(part+8u);
+    uint32_t count=yn_mbr_get32(part+12u);
+    if(part[4]!=YN_MBR_PARTITION_TYPE || start!=YN_MBR_PARTITION_START ||
+       !count || (uint64_t)start+count>image_sectors) return YN_MBR_ERR_IMAGE;
+
+    if(yn_ata64_init_device(channel,drive)!=0) return YN_MBR_ERR_DEVICE;
+    uint64_t total=yn_ata64_sector_count();
+    if(total<image_sectors || total<=YN_MBR_PARTITION_START ||
+       (!yn_ata64_has_lba48() && total>0x10000000ull))
+        return YN_MBR_ERR_CAPACITY;
+
+    if(yn_ata64_read(0,1,yn_mbr_sector0)!=0 ||
+       yn_ata64_read(1,1,yn_mbr_sector1)!=0) return YN_MBR_ERR_READ;
+    if(yn_mbr_sector1[0]=='E' && yn_mbr_sector1[1]=='F' &&
+       yn_mbr_sector1[2]=='I' && yn_mbr_sector1[3]==' ' &&
+       yn_mbr_sector1[4]=='P' && yn_mbr_sector1[5]=='A' &&
+       yn_mbr_sector1[6]=='R' && yn_mbr_sector1[7]=='T')
+        return YN_MBR_ERR_GPT;
+    if(yn_mbr_sector0[510]==0x55u && yn_mbr_sector0[511]==0xaau) {
+        for(unsigned i=0;i<4u;i++)
+            if(yn_mbr_sector0[446u+i*16u+4u]==0xeeu) return YN_MBR_ERR_GPT;
+    }
+
+    uint32_t done=0;
+    while(done<image_sectors) {
+        uint32_t batch=image_sectors-done;
+        if(batch>YN_INSTALL_CHUNK_SECTORS) batch=YN_INSTALL_CHUNK_SECTORS;
+        const uint8_t *source=image+(size_t)done*512u;
+        if(yn_ata64_write(done,batch,source)!=0) return YN_MBR_ERR_WRITE;
+        if(yn_ata64_read(done,batch,yn_install_readback)!=0) return YN_MBR_ERR_VERIFY;
+        for(uint32_t i=0;i<batch*512u;i++)
+            if(yn_install_readback[i]!=source[i]) return YN_MBR_ERR_VERIFY;
+        done+=batch;
+    }
+
+    /* Preserve Limine's MBR boot code and embedded BIOS stage while replacing
+       the image-sized partition entry with one spanning the selected disk. */
+    return yn_mbr_create_single_partition(channel,drive);
+}
+
 #endif
