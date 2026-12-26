@@ -45,14 +45,17 @@ if [[ -n "${optional_ia32_efi}" && "${optional_ia32_efi}" != "${LIMINE_DIR}/BOOT
     cp "${optional_ia32_efi}" "${LIMINE_DIR}/BOOTIA32.EFI"
 fi
 
-if [[ ! -x "${LIMINE_DIR}/limine" ]]; then
+# The extracted archive may contain a directory named "limine". Never
+# use -x alone here: directories are executable on POSIX systems.
+tool="$(find "${ASSET_DIR}" -type f \\( -name limine -o -name limine.exe \\) -print -quit)"
+if [[ -z "${tool}" ]]; then
     make -C "${ASSET_DIR}"
-    tool="$(find "${ASSET_DIR}" -type f -name limine -perm -u+x -print -quit)"
-    if [[ -z "${tool}" ]]; then
-        echo "error: building Limine did not produce the limine host utility" >&2
-        exit 1
-    fi
-    cp "${tool}" "${LIMINE_DIR}/limine"
+    tool="$(find "${ASSET_DIR}" -type f \\( -name limine -o -name limine.exe \\) -print -quit)"
 fi
+if [[ -z "${tool}" ]]; then
+    echo "error: Limine host utility was not found after building the release sources" >&2
+    exit 1
+fi
+cp "${tool}" "${ROOT_DIR}/tools/limine-host.exe"
 
 echo "Limine ${LIMINE_VERSION} is ready in tools/limine."
