@@ -5,6 +5,7 @@
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include "rootfs64.h"
+#include "ata64.h"
 #ifdef YUMNEI_INSTALLER
 #include "installer_ui.h"
 #endif
@@ -85,6 +86,10 @@ static void console_u32(uint32_t value){
 static const char *memory_type_name(uint32_t type){
     switch(type){case 1:return "available";case 2:return "reserved";case 3:return "ACPI-reclaimable";case 4:return "ACPI-NVS";case 5:return "bad";default:return "unknown";}
 }
+static uint32_t boot_mmap_regions;
+static uint32_t boot_mmap_usable_regions;
+static int boot_mmap_valid;
+
 static int parse_multiboot2_memory_map(uint32_t address){
     console_write("MMAP: A entry\n");
     if(!address||(address&7u)||(uint64_t)address+sizeof(struct mb2_info_header)>BOOTSTRAP_IDENTITY_LIMIT){
@@ -136,6 +141,9 @@ static int parse_multiboot2_memory_map(uint32_t address){
         offset+=aligned;
     }
     if(!found_end||!found_map)return -1;
+    boot_mmap_regions=regions;
+    boot_mmap_usable_regions=usable;
+    boot_mmap_valid=1;
     console_write("Yumnei: validated memory map; regions=");console_u32(regions);
     console_write(", usable=");console_u32(usable);console_write(".\n");
     return 0;
@@ -439,6 +447,7 @@ static void shell_help(void){
     console_write("  raex <command>         privileged command frontend (fails closed)\n");
     console_write("  ./<program>           execute a local YEX program\n");
     console_write("  whoami, uname         show session and system identity\n");
+    console_write("  status                show memory map, disk, and network status\n");
     console_write("  echo                  print text\n");
     console_write("  clear                 clear the screen\n");
     console_write("  help                  show this help\n");
@@ -686,16 +695,33 @@ static void shell_echo(char **argv,int argc){
     console_write("\n");
 }
 
-static void device_status(void){
-   console_write("Device Current Status: ", statdev);
-   console_write("MMAP: ", mmapstat);
-   if(!disk)console_write("Disk drive may be corrupt, please reinstall this operating system!");give_shellerror;
-   console_write("DD Status: ", disk);
-   console_write("Internet Status: ", wfmstat)
-}
-   
-   
+static void device_status(void)
+{
+    console_write("Yumnei device status\n");
+    console_write("Memory map: ");
+    if (boot_mmap_valid) {
+        console_write("validated; regions=");
+        console_u32(boot_mmap_regions);
+        console_write(", usable=");
+        console_u32(boot_mmap_usable_regions);
+        console_write("\n");
+    } else {
+        console_write("unavailable\n");
+    }
 
+    uint64_t sectors = yn_ata64_sector_count();
+    console_write("Primary-master disk: ");
+    if (sectors) {
+        console_write("detected; sectors=");
+        console_u32((uint32_t)sectors);
+        console_write("; LBA48=");
+        console_write(yn_ata64_has_lba48() ? "yes\n" : "no\n");
+    } else {
+        console_write("not detected\n");
+    }
+
+    console_write("Network: unavailable (network driver is not implemented)\n");
+}
 
 static void shell_loop(void)
 {
@@ -741,6 +767,9 @@ static void shell_loop(void)
             ypt_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "raex")) {
             raex_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "status")) {
+            if (argc != 1) console_write("Usage: status\n");
+            else device_status();
         } else if (!string_equal_ci(argv[0], "whoami")) {
             console_write(logged_in_user);console_write("\n");
         } else if (!string_equal_ci(argv[0], "uname")) {
