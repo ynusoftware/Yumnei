@@ -5,8 +5,8 @@
 #include "disk_detect64.h"
 #include "mbr64.h"
 
-/* The final INSTALL confirmation authorizes replacing the selected disk's
-   first image-sized region, installing Limine, and creating its MBR partition. */
+/* The final INSTALL confirmation authorizes replacing the selected disk with
+   the verified, prebuilt Limine/MBR image. */
 #define YI_TEXT 0x10u
 #define YI_ACCENT 0x30u
 #define YI_SELECT 0x01u
@@ -78,7 +78,7 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
             const char *mib=" MiB";for(unsigned j=0;mib[j];j++)image_line[p++]=mib[j];
             image_line[p]=0;yi_line(14,image_line,YI_BAR);
             yi_line(16,"                    The initial ext2 filesystem is about 63 MiB.",YI_ACCENT);
-            yi_line(17,"                    The MBR partition will span the selected disk.",YI_ACCENT);
+            yi_line(17,"                    The installed partition retains the image size.",YI_ACCENT);
             yi_line(19,"                    Existing data on this disk will be overwritten.",YI_ERROR);
         }else if(image){
             yi_line(13,"                    This kernel currently boots rootfs from primary-master.",YI_ACCENT);
