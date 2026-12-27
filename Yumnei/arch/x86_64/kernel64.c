@@ -15,7 +15,7 @@
 #define BOOTSTRAP_IDENTITY_LIMIT (1ull << 30)
 #define YEX_FILE_MAX (1024u * 1024u + 80u)
 #define SHELL_LINE_MAX 160u
-#define SHELL_ARGS 4u
+#define SHELL_ARGS (SHELL_LINE_MAX / 2u)
 
 struct mb2_info_header { uint32_t total_size; uint32_t reserved; };
 struct mb2_tag { uint32_t type; uint32_t size; };
@@ -136,6 +136,7 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
     if (!buffer || capacity < 2u) return -1;
     console_write(prompt);
     size_t length = 0;
+    buffer[0] = 0;
     size_t history_pos = shell_history_count;
     char draft[SHELL_LINE_MAX] = {0};
 
@@ -352,7 +353,8 @@ static void yex_command(int argc, char **argv)
     console_write("Starting "); console_write(filename); console_write("\n");
     int status = yn_yex_execute(yex_file, size);
     console_write("yex: process exited with status ");
-    console_u32((uint32_t)status);
+    if (status < 0) console_write_char('-');
+    console_u32(status < 0 ? 0u - (uint32_t)status : (uint32_t)status);
     console_write("\n");
 }
 
@@ -572,6 +574,7 @@ static void shell_wrtf(const char *path)
     wrtf_buffer[length] = 0;
     size_t cursor = 0;
     int dirty = 0;
+    int save_failed = 0;
     wrtf_render(path, length, cursor, dirty);
     for (;;) {
         int key = keyboard_poll_key();
@@ -580,6 +583,7 @@ static void shell_wrtf(const char *path)
             if (yn_rootfs_write(path, wrtf_buffer, length) == 0) {
                 dirty = 0;
             } else {
+                save_failed = 1;
                 /* Keep the edit buffer intact if ext2 cannot store its size. */
                 dirty = 1;
             }
@@ -642,6 +646,10 @@ static void shell_wrtf(const char *path)
         }
     wrtf_refresh:
         wrtf_render(path, length, cursor, dirty);
+        if (save_failed) {
+            console_write("SAVE FAILED: file may be too large for its disk blocks.\n");
+            save_failed = 0;
+        }
     }
 }
 
