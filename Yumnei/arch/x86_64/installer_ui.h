@@ -35,7 +35,7 @@ static void yi_number(char *out,uint64_t value){
 }
 static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_disk *disks,
                       unsigned disk_count,unsigned selected,const uint8_t *image,uint32_t image_size){
-    for(unsigned i=0;i<2000;i++)yi_vga[i]=(uint16_t)' '|YI_TEXT00;
+    for(unsigned i=0;i<2000;i++)yi_vga[i]=(uint16_t)' '|((uint16_t)YI_TEXT << 8);
     yi_line(2," Yumnei 2.1 Setup",YI_TEXT);
     yi_line(3," YNU Systems - x86_64",YI_ACCENT);
     if(page==0){
