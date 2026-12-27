@@ -102,9 +102,11 @@ static void yn_mbr_progress(const char *message,uint32_t done,uint32_t total) {
 }
 
 
-/* Install a validated, prebuilt Limine/MBR disk image. The image contains a
-   small ext2 root filesystem; the MBR partition is then expanded to the target
-   disk's supported MBR capacity. Every written chunk is read back and checked. */
+/* Install the complete prebuilt Limine/MBR image without rewriting sector 0
+   after the copy. The image's own MBR, partition table, embedded BIOS stages,
+   and ext2 layout are a matched set; changing the partition entry afterward is
+   unnecessary because the ext2 filesystem intentionally remains image-sized.
+   Every written chunk is read back and checked. */
 static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
                                        const uint8_t *image,uint32_t image_bytes) {
     if(!image || image_bytes<((YN_MBR_PARTITION_START+16u)*512u) ||
@@ -152,13 +154,12 @@ static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
         yn_mbr_progress("Writing/verifying image...",done,image_sectors);
     }
 
-    /* Preserve Limine's MBR boot code and embedded BIOS stage while replacing
-       the image-sized partition entry with one spanning the selected disk. */
-    yn_mbr_progress("Finalizing MBR partition table...",image_sectors,image_sectors);
-    int result=yn_mbr_create_single_partition(channel,drive);
-    if(result==YN_MBR_OK) yn_mbr_progress("Installation completed.",image_sectors,image_sectors);
-    else yn_mbr_progress("Partition table finalization failed.",image_sectors,image_sectors);
-    return result;
+    /* Do not touch the MBR after the verified image write. Limine's BIOS
+       stage locations and the image's partition geometry must remain exactly
+       as produced by create_boot_disk.py. The unused tail of a larger target
+       disk is intentionally left unpartitioned for this installer milestone. */
+    yn_mbr_progress("Image installed and read-back verified.",image_sectors,image_sectors);
+    return YN_MBR_OK;
 }
 
 #endif
