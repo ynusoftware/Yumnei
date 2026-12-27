@@ -77,7 +77,7 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
             for(unsigned j=0;size[j];j++)image_line[p++]=size[j];
             const char *mib=" MiB";for(unsigned j=0;mib[j];j++)image_line[p++]=mib[j];
             image_line[p]=0;yi_line(14,image_line,YI_BAR);
-            yi_line(16,"                    The initial ext2 filesystem is about 63 MiB.",YI_ACCENT);
+            yi_line(16,"                    The initial ext2 filesystem is about 47 MiB.",YI_ACCENT);
             yi_line(17,"                    The installed partition retains the image size.",YI_ACCENT);
             yi_line(19,"                    Existing data on this disk will be overwritten.",YI_ERROR);
         }else if(image){

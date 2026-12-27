@@ -8,19 +8,23 @@ import subprocess
 import tempfile
 import uuid
 
+import fat16
+
 SECTOR_SIZE = 512
 IMAGE_SIZE = 64 * 1024 * 1024
 FIRST_PARTITION_LBA = 2048
 PARTITION_TYPE_LINUX = 0x83
+PARTITION_TYPE_FAT16 = 0x0E
+# Limine cannot read ext2, so its boot files live in a FAT partition at the end.
+BOOT_PARTITION_LBA = IMAGE_SIZE // SECTOR_SIZE - fat16.TOTAL_SECTORS
 
 
 def run(*command: str) -> None:
     subprocess.run(command, check=True)
 
 
-def write_mbr(image: pathlib.Path) -> None:
-    total_sectors = IMAGE_SIZE // SECTOR_SIZE
-    partition_sectors = total_sectors - FIRST_PARTITION_LBA
+def write_mbr(image: pathlib.Path, root_end_lba: int) -> None:
+    partition_sectors = root_end_lba - FIRST_PARTITION_LBA
     with image.open("r+b") as output:
         mbr = bytearray(SECTOR_SIZE)
         mbr[446:462] = struct.pack(
@@ -32,6 +36,10 @@ def write_mbr(image: pathlib.Path) -> None:
             FIRST_PARTITION_LBA,
             partition_sectors,
         )
+        if root_end_lba == BOOT_PARTITION_LBA:
+            mbr[462:478] = struct.pack(
+                "<B3sB3sII", 0, b"\xfe\xff\xff", PARTITION_TYPE_FAT16, b"\xfe\xff\xff",
+                BOOT_PARTITION_LBA, fat16.TOTAL_SECTORS)
         mbr[510:512] = b"\x55\xaa"
         output.write(mbr)
 
@@ -67,8 +75,8 @@ def resolve_mke2fs() -> list[str]:
     )
 
 
-def format_partition(image: pathlib.Path, root: pathlib.Path, filesystem_uuid: str) -> None:
-    partition_blocks = (IMAGE_SIZE // SECTOR_SIZE - FIRST_PARTITION_LBA) // 2
+def format_partition(image: pathlib.Path, root: pathlib.Path, filesystem_uuid: str, end_lba: int) -> None:
+    partition_blocks = (end_lba - FIRST_PARTITION_LBA) // 2
     run(
         *resolve_mke2fs(),
         "-q",
@@ -145,29 +153,25 @@ def main() -> int:
         grub_dir = boot / "grub"
         grub_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.kernel, boot / "krnl.elf")
-        if args.limine:
-            limine_config = args.limine_config or args.grub_config
-            bios_stage3 = args.limine_dir / "limine-bios.sys"
-            # Keep Stage 3 in every documented Limine BIOS search location.
-            # This also makes the disk image resilient to path-scanning
-            # differences between Limine builds and filesystem drivers.
-            shutil.copyfile(limine_config, boot / "limine.conf")
-            shutil.copyfile(bios_stage3, root / "limine-bios.sys")
-            shutil.copyfile(bios_stage3, boot / "limine-bios.sys")
-            limine_boot = boot / "limine"
-            limine_boot.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(bios_stage3, limine_boot / "limine-bios.sys")
-        else:
+        if not args.limine:
             shutil.copyfile(args.grub_config, grub_dir / "grub.cfg")
+        root_end = BOOT_PARTITION_LBA if args.limine else IMAGE_SIZE // SECTOR_SIZE
 
         with image.open("wb") as output:
             output.truncate(IMAGE_SIZE)
-        write_mbr(image)
+        write_mbr(image, root_end)
 
         filesystem_uuid = str(uuid.uuid4())
-        format_partition(image, root, filesystem_uuid)
+        format_partition(image, root, filesystem_uuid, root_end)
         if args.limine:
-            # The ext2 volume contains the Limine config and BIOS second stage.
+            volume = fat16.build({
+                "limine-bios.sys": (args.limine_dir / "limine-bios.sys").read_bytes(),
+                "limine.conf": (args.limine_config or args.grub_config).read_bytes(),
+                "krnl.elf": args.kernel.read_bytes(),
+            }, BOOT_PARTITION_LBA)
+            with image.open("r+b") as output:
+                output.seek(BOOT_PARTITION_LBA * SECTOR_SIZE)
+                output.write(volume)
             run(str(limine_tool), "bios-install", str(image))
         elif not args.data_only:
             run(
@@ -181,7 +185,7 @@ def main() -> int:
                 str(image),
             )
             # grub-install adds its modules and configuration to the staged /boot tree.
-            format_partition(image, root, filesystem_uuid)
+            format_partition(image, root, filesystem_uuid, root_end)
         os.replace(image, args.output)
 
     print(f"Created bootable disk image: {args.output}")
