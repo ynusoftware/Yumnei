@@ -19,6 +19,7 @@ extern uint64_t boot_gdt[];
 extern uint64_t boot_pml4[];
 extern uint64_t boot_pdpt[];
 extern void yn_int80_stub(void);
+extern void (*const yn_exception_stubs[32])(void);
 extern void yn_enter_user(uint64_t entry,uint64_t stack);
 extern void yn_console_write(const char *data,size_t length);
 
@@ -101,6 +102,7 @@ static int map_user_region(void){
 int yn_user_init(void){
     memset(&tss,0,sizeof(tss));memset(idt,0,sizeof(idt));
     load_tss_descriptor();
+    for(unsigned v=0;v<32;v++)set_gate(v,yn_exception_stubs[v],0x8e);
     set_gate(0x80,yn_int80_stub,0xee); /* present, DPL3, interrupt gate */
     struct idt_pointer pointer={(uint16_t)(sizeof(idt)-1u),(uint64_t)(uintptr_t)idt};
     __asm__ volatile("lidt %0"::"m"(pointer));
@@ -134,6 +136,17 @@ void yn_user_syscall_dispatch(struct yn_int_frame *frame){
         frame->rax=(uint64_t)-1;
         break;
     }
+}
+void yn_exception_dispatch(uint64_t vector,uint64_t cs){
+    char number[2]={(char)('0'+vector/10u),(char)('0'+vector%10u)};
+    int from_user=(cs&3u)==3u;
+    const char *text=from_user?"\nyex: program crashed, CPU exception ":"\nYumnei: fatal kernel exception ";
+    yn_console_write(text,strlen(text));
+    yn_console_write(number,2);
+    yn_console_write("\n",1);
+    if(!from_user)for(;;)__asm__ volatile("cli; hlt");
+    user_exit_status=-(int)(128u+vector);
+    yn_user_exit_requested=1;
 }
 int yn_yex_execute(const void *file,size_t size){
     struct yn_yex_image image;

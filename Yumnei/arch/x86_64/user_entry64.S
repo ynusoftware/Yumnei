@@ -1,7 +1,14 @@
 .section .text
 .global yn_enter_user
 yn_enter_user:
-    /* Save the kernel continuation; syscall exit returns here. */
+    /* Save the kernel continuation; syscall exit returns here.
+       User code may change these registers, so keep the kernel's copies. */
+    pushq %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
     movq %rsp, yn_user_kernel_rsp(%rip)
     xorq %rax, %rax
     movw $0x1b, %ax
@@ -65,11 +72,65 @@ yn_int80_stub:
     popq %rax
     iretq
 1:
+yn_return_to_kernel:
     movq yn_user_kernel_rsp(%rip), %rsp
     movw $0x10, %ax
     movw %ax, %ds
     movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    popq %rbp
     ret
+
+/* CPU exceptions 0-31. Some push an error code; pad the others. */
+.macro EXC n
+exc_\n:
+    .if (\n == 8) || ((\n >= 10) && (\n <= 14)) || (\n == 17) || (\n == 21) || (\n == 29) || (\n == 30)
+    .else
+    pushq $0
+    .endif
+    pushq $\n
+    jmp exc_common
+.endm
+
+.altmacro
+.macro EXC_PTR n
+    .quad exc_\n
+.endm
+.noaltmacro
+
+.set i, 0
+.rept 32
+    .altmacro
+    EXC %i
+    .noaltmacro
+    .set i, i+1
+.endr
+
+exc_common:
+    cld
+    movq 0(%rsp), %rdi      /* vector */
+    movq 24(%rsp), %rsi     /* interrupted CS */
+    andq $-16, %rsp
+    call yn_exception_dispatch   /* returns only for user-mode faults */
+    jmp yn_return_to_kernel
+
+.section .rodata
+.align 8
+.global yn_exception_stubs
+yn_exception_stubs:
+.set i, 0
+.rept 32
+    .altmacro
+    EXC_PTR %i
+    .noaltmacro
+    .set i, i+1
+.endr
 
 .section .bss
 .align 8
