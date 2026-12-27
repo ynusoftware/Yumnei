@@ -7,10 +7,21 @@
 
 /* The final INSTALL confirmation authorizes replacing the selected disk's
    first image-sized region, installing Limine, and creating its MBR partition. */
+#define YI_TEXT 0x10u
+#define YI_ACCENT 0x30u
+#define YI_SELECT 0x01u
+#define YI_ERROR 0x40u
+#define YI_BAR 0x02u
+static inline void yi_out(uint16_t port,uint8_t value){__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
+static void yi_palette(void){
+    static const uint8_t colors[5][3]={{0,17,19},{63,55,46},{0,26,28},{63,45,26},{63,20,16}};
+    for(unsigned i=0;i<5;i++){yi_out(0x3c8,(uint8_t)i);for(unsigned j=0;j<3;j++)yi_out(0x3c9,colors[i][j]);}
+}
 static volatile uint16_t *const yi_vga = (volatile uint16_t *)0xb8000;
 static char yi_confirm_input[8];
 static unsigned yi_confirm_length;
 static const char *yi_result_text="";
+static int yi_success;
 
 static void yi_line(unsigned y,const char *s,uint8_t color){
     unsigned x=0;
@@ -24,80 +35,81 @@ static void yi_number(char *out,uint64_t value){
 }
 static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_disk *disks,
                       unsigned disk_count,unsigned selected,const uint8_t *image,uint32_t image_size){
-    for(unsigned i=0;i<2000;i++)yi_vga[i]=(uint16_t)' '|0x1f00;
-    yi_line(2,"                    YUMNEI 2.1  /  SYSTEM INSTALLER",0x1f);
-    yi_line(3,"                    YNU SYSTEMS  -  x86_64",0x1b);
+    for(unsigned i=0;i<2000;i++)yi_vga[i]=(uint16_t)' '|YI_TEXT00;
+    yi_line(2," Yumnei 2.1 Setup",YI_TEXT);
+    yi_line(3," YNU Systems - x86_64",YI_ACCENT);
     if(page==0){
-        yi_line(7,"                    Welcome to Yumnei",0x1f);
-        yi_line(10,choice==0?"                  > Start installation":"                    Start installation",choice==0?0x3f:0x1f);
-        yi_line(12,choice==1?"                  > Exit preview":"                    Exit preview",choice==1?0x3f:0x1f);
+        yi_line(7,"                    Welcome to Yumnei",YI_TEXT);
+        yi_line(10,choice==0?"                  > Start installation":"                    Start installation",choice==0?YI_SELECT:YI_TEXT);
+        yi_line(12,choice==1?"                  > Exit preview":"                    Exit preview",choice==1?YI_SELECT:YI_TEXT);
     }else if(page==1){
-        yi_line(7,"                    Select installation disk",0x1f);
-        yi_line(8,"                    Detected legacy ATA / IDE devices:",0x1b);
+        yi_line(7,"                    Select installation disk",YI_TEXT);
+        yi_line(8,"                    Detected legacy ATA / IDE devices:",YI_ACCENT);
         if(!disk_count){
-            yi_line(11,"                    No supported ATA disks detected.",0x1e);
-            yi_line(13,"                    This build probes legacy IDE channels only.",0x1f);
+            yi_line(11,"                    No supported ATA disks detected.",YI_ACCENT);
+            yi_line(13,"                    This build probes legacy IDE channels only.",YI_TEXT);
         }else{
             for(unsigned i=0;i<disk_count;i++){
                 unsigned row=9u+i*3u;
-                yi_line(row,(i==choice?"                  > ":"                    "),i==choice?0x3f:0x1f);
-                yi_line(row+1u,disks[i].model[0]?disks[i].model:"ATA disk (model unavailable)",i==choice?0x3f:0x1f);
+                yi_line(row,(i==choice?"                  > ":"                    "),i==choice?YI_SELECT:YI_TEXT);
+                yi_line(row+1u,disks[i].model[0]?disks[i].model:"ATA disk (model unavailable)",i==choice?YI_SELECT:YI_TEXT);
                 char capacity[24];yi_number(capacity,disks[i].sectors/2048u);
                 char detail[64]="                    Capacity: ";unsigned p=30u;
                 for(unsigned j=0;capacity[j];j++)detail[p++]=capacity[j];
                 const char *suffix=" MiB";
                 for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
-                detail[p]=0;yi_line(row+2u,detail,0x2f);
+                detail[p]=0;yi_line(row+2u,detail,YI_BAR);
             }
         }
-        yi_line(21,"                    Read-only scan; no disk writes yet.",0x1e);
+        yi_line(21,"                    Read-only scan; no disk writes yet.",YI_ACCENT);
     }else if(page==2&&selected<disk_count){
-        yi_line(7,"                    Confirm installation target",0x1f);
-        yi_line(9,disks[selected].model[0]?disks[selected].model:"ATA disk (model unavailable)",0x3f);
+        yi_line(7,"                    Confirm installation target",YI_TEXT);
+        yi_line(9,disks[selected].model[0]?disks[selected].model:"ATA disk (model unavailable)",YI_SELECT);
         char capacity[24];yi_number(capacity,disks[selected].sectors/2048u);
         char detail[64]="                    Disk capacity: ";unsigned p=35u;
         for(unsigned j=0;capacity[j];j++)detail[p++]=capacity[j];
         const char *suffix=" MiB";for(unsigned j=0;suffix[j];j++)detail[p++]=suffix[j];
-        detail[p]=0;yi_line(11,detail,0x2f);
+        detail[p]=0;yi_line(11,detail,YI_BAR);
         if(image&&disks[selected].channel==0u&&disks[selected].drive==0u){
-            yi_line(13,"                    Install image: validated Limine + ext2 disk image.",0x2f);
+            yi_line(13,"                    Install image: validated Limine + ext2 disk image.",YI_BAR);
             char size[24];yi_number(size,image_size/1048576u);
             char image_line[64]="                    Image size: ";p=32u;
             for(unsigned j=0;size[j];j++)image_line[p++]=size[j];
             const char *mib=" MiB";for(unsigned j=0;mib[j];j++)image_line[p++]=mib[j];
-            image_line[p]=0;yi_line(14,image_line,0x2f);
-            yi_line(16,"                    The initial ext2 filesystem is about 63 MiB.",0x1e);
-            yi_line(17,"                    The MBR partition will span the selected disk.",0x1e);
-            yi_line(19,"                    Existing data on this disk will be overwritten.",0x4f);
+            image_line[p]=0;yi_line(14,image_line,YI_BAR);
+            yi_line(16,"                    The initial ext2 filesystem is about 63 MiB.",YI_ACCENT);
+            yi_line(17,"                    The MBR partition will span the selected disk.",YI_ACCENT);
+            yi_line(19,"                    Existing data on this disk will be overwritten.",YI_ERROR);
         }else if(image){
-            yi_line(13,"                    This kernel currently boots rootfs from primary-master.",0x1e);
-            yi_line(15,"                    Select the primary-master disk to install a bootable system.",0x4f);
+            yi_line(13,"                    This kernel currently boots rootfs from primary-master.",YI_ACCENT);
+            yi_line(15,"                    Select the primary-master disk to install a bootable system.",YI_ERROR);
         }else{
-            yi_line(13,"                    ERROR: install image missing or invalid.",0x4f);
-            yi_line(15,"                    Rebuild the installer ISO with its image module.",0x1e);
+            yi_line(13,"                    ERROR: install image missing or invalid.",YI_ERROR);
+            yi_line(15,"                    Rebuild the installer ISO with its image module.",YI_ACCENT);
         }
     }else if(page==3&&selected<disk_count){
-        yi_line(6,"                    !!! FINAL DISK-WIPE CONFIRMATION !!!",0x4f);
-        yi_line(9,disks[selected].model[0]?disks[selected].model:"ATA disk",0x4f);
-        yi_line(11,"                    This installs Yumnei to the selected disk.",0x1e);
-        yi_line(12,"                    Existing partitions and files will be lost.",0x4f);
-        yi_line(14,"                    Type INSTALL exactly, then press Enter:",0x3f);
+        yi_line(6,"                    !!! FINAL DISK-WIPE CONFIRMATION !!!",YI_ERROR);
+        yi_line(9,disks[selected].model[0]?disks[selected].model:"ATA disk",YI_ERROR);
+        yi_line(11,"                    This installs Yumnei to the selected disk.",YI_ACCENT);
+        yi_line(12,"                    Existing partitions and files will be lost.",YI_ERROR);
+        yi_line(14,"                    Type INSTALL exactly, then press Enter:",YI_SELECT);
         char typed[32]="                    ";unsigned p=20u;
         for(unsigned i=0;i<yi_confirm_length;i++)typed[p++]=yi_confirm_input[i];
-        typed[p]=0;yi_line(17,typed,0x3f);
+        typed[p]=0;yi_line(17,typed,YI_SELECT);
     }else if(page==4){
-        yi_line(8,"                    Yumnei installation result",0x1f);
-        yi_line(12,yi_result_text,0x3f);
-        yi_line(15,"                    BIOS/Legacy Limine boot is installed.",0x1b);
-        yi_line(17,"                    Test first in a disposable VM disk.",0x1e);
+        yi_line(8,"                    Yumnei installation result",YI_TEXT);
+        yi_line(12,yi_result_text,YI_SELECT);
+        yi_line(15,yi_success?"                    BIOS/Legacy boot files copied and verified.":"                    Installation did not complete.",yi_success?YI_ACCENT:YI_ERROR);
+        yi_line(17,"                    Test first in a disposable VM disk.",YI_ACCENT);
     }
-    yi_line(23,"          Up/Down: Select   Enter: Confirm   Esc: Back",0x1b);
+    yi_line(23," Up/Down = Select    ENTER = Continue    ESC = Back",YI_ACCENT);
 }
 
 static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
     struct yn_detected_disk disks[YN_DISK_MAX];
     unsigned disk_count=yn_disk_detect(disks),page=0,choice=0,selected=0;
-    yi_confirm_length=0;yi_confirm_input[0]=0;
+    yi_confirm_length=0;yi_confirm_input[0]=0;yi_success=0;
+    yi_palette();
     yi_screen(page,choice,disks,disk_count,selected,image,image_size);
     for(;;){
         int k=keyboard_poll_key();
@@ -119,6 +131,7 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                yi_confirm_input[2]=='S'&&yi_confirm_input[3]=='T'&&yi_confirm_input[4]=='A'&&
                yi_confirm_input[5]=='L'&&yi_confirm_input[6]=='L'){
                 int result=yn_mbr_install_image(disks[selected].channel,disks[selected].drive,image,image_size);
+                yi_success=(result==YN_MBR_OK);
                 switch(result){
                     case YN_MBR_OK: yi_result_text="SUCCESS: Yumnei copied and disk writes verified.";break;
                     case YN_MBR_ERR_DEVICE: yi_result_text="FAILED: selected ATA device could not initialize.";break;
