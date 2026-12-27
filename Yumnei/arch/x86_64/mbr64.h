@@ -80,25 +80,18 @@ static inline int yn_mbr_create_single_partition(uint8_t channel,uint8_t drive) 
 #define YN_INSTALL_CHUNK_SECTORS 32u
 #define YN_INSTALL_CHUNK_BYTES (YN_INSTALL_CHUNK_SECTORS * 512u)
 static uint8_t yn_install_readback[YN_INSTALL_CHUNK_BYTES] __attribute__((aligned(16)));
+/* Status line and progress bar inside the installer window. */
 static void yn_mbr_progress(const char *message,uint32_t done,uint32_t total) {
     volatile uint16_t *vga=(volatile uint16_t *)0xb8000;
-    const uint8_t color=0x1fu;
-    const char *prefix="                    ";
-    unsigned x=0;
-    while(prefix[x] && x<80u){vga[20u*80u+x]=(uint16_t)(uint8_t)prefix[x]|((uint16_t)color<<8);x++;}
-    x=20u;
-    while(message[x-20u] && x<79u){vga[20u*80u+x]=(uint16_t)(uint8_t)message[x-20u]|((uint16_t)color<<8);x++;}
-    if(total) {
-        uint32_t percent=(uint32_t)(((uint64_t)done*100u)/total);
-        char digits[4];unsigned n=0;
-        if(!percent)digits[n++]='0';
-        else {char rev[4];unsigned r=0;while(percent&&r<4u){rev[r++]=(char)('0'+percent%10u);percent/=10u;}while(r)digits[n++]=rev[--r];}
-        const char *label="  ";
-        while(*label&&x<79u)vga[20u*80u+x++]=(uint16_t)(uint8_t)*label++|((uint16_t)color<<8);
-        for(unsigned i=0;i<n&&x<79u;i++)vga[20u*80u+x++]=(uint16_t)(uint8_t)digits[i]|((uint16_t)color<<8);
-        if(x<79u)vga[20u*80u+x++]=(uint16_t)'%'|((uint16_t)color<<8);
-    }
-    while(x<80u)vga[20u*80u+x++]=(uint16_t)' '|((uint16_t)color<<8);
+    for(unsigned x=10;x<70u;x++)vga[11u*80u+x]=vga[13u*80u+x]=vga[14u*80u+x]=(uint16_t)' '|(0x04u<<8);
+    unsigned length=0;while(message[length]&&length<60u)length++;
+    for(unsigned i=0;i<length;i++)vga[11u*80u+(80u-length)/2u+i]=(uint16_t)(uint8_t)message[i]|(0x04u<<8);
+    if(!total)return;
+    uint32_t percent=(uint32_t)(((uint64_t)done*100u)/total);
+    for(unsigned i=0;i<50u;i++)
+        vga[13u*80u+15u+i]=(uint16_t)(i<percent/2u?0xdbu:0xb0u)|((i<percent/2u?0x05u:0x01u)<<8);
+    char text[4]={percent>=100u?'1':' ',percent>=10u?(char)('0'+(percent/10u)%10u):' ',(char)('0'+percent%10u),'%'};
+    for(unsigned i=0;i<4u;i++)vga[14u*80u+38u+i]=(uint16_t)(uint8_t)text[i]|(0x03u<<8);
 }
 
 
