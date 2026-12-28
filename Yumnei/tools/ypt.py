@@ -629,6 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
     remove = sub.add_parser("remove"); remove.add_argument("name"); remove.add_argument("--root", type=Path, required=True); remove.add_argument("--force", action="store_true"); remove.set_defaults(func=cmd_remove)
     listing = sub.add_parser("list"); listing.add_argument("--root", type=Path, required=True); listing.set_defaults(func=cmd_list)
     update = sub.add_parser("update"); add_repo_options(update); update.set_defaults(func=cmd_update)
+    upd = sub.add_parser("upd", help="alias for upgrade"); add_repo_options(upd); upd.set_defaults(func=cmd_upgrade)
     search = sub.add_parser("search"); search.add_argument("term"); add_repo_options(search); search.set_defaults(func=cmd_search)
     upgrade = sub.add_parser("upgrade"); add_repo_options(upgrade); upgrade.set_defaults(func=cmd_upgrade)
     return parser

@@ -26,10 +26,15 @@ static uint32_t dirent(uint8_t *p,uint32_t ino,uint16_t record,uint8_t name_len,
 static void setup(void){
     memset(disk,0,sizeof(disk));uint8_t *sb=disk[1];
     p32(sb+0,16);p32(sb+4,64);p32(sb+20,1);p32(sb+24,0);
-    p32(sb+32,63);p32(sb+40,16);p16(sb+56,0xef53);p32(sb+76,1);
+    p32(sb+12,49);p32(sb+16,3);p32(sb+32,63);p32(sb+40,16);
+    p16(sb+56,0xef53);p32(sb+76,1);p32(sb+84,11);
     p16(sb+88,128);p32(sb+96,2);
-    p32(disk[2],0);p32(disk[2]+8,5); /* inode table in group 0 */
+    p32(disk[2],3);p32(disk[2]+4,4);p32(disk[2]+8,5);
+    p16(disk[2]+12,49);p16(disk[2]+14,3);p16(disk[2]+16,2);
+    for(unsigned i=0;i<14;i++)disk[3][i/8]|=(uint8_t)(1u<<(i%8));
+    for(unsigned i=0;i<13;i++)disk[4][i/8]|=(uint8_t)(1u<<(i%8));
     inode(2,0x41ed,1024,7);inode(11,0x41ed,1024,8);inode(12,0x81a4,4,9);
+    p16(inode_raw(2)+26,3);p16(inode_raw(11)+26,2);p16(inode_raw(12)+26,1);
     inode(13,0x81a4,269u*1024u,14);
     p32(inode_raw(13)+40u+12u*4u,10); /* single-indirect table */
     p32(inode_raw(13)+40u+13u*4u,11); /* double-indirect table */
@@ -55,6 +60,16 @@ int main(void){
     assert(yn_ext2_read_file(&fs,&large,268u*1024u,data,sizeof(data))==0);
     assert(memcmp(data,"DIND",4)==0);
     assert(yn_ext2_lookup(&fs,"/missing",&found,NULL)!=0);
-    puts("Yumnei ext2 mount, lookup, read and overwrite tests passed");
+    assert(yn_ext2_remove(&fs,11,"test.yex",0)==0);
+    assert(yn_ext2_lookup(&fs,"/exf/test.yex",&found,NULL)!=0);
+    uint32_t newdir=0;
+    assert(yn_ext2_mkdir(&fs,11,"empty",&newdir)==0);
+    uint32_t child=0;
+    assert(yn_ext2_create_file(&fs,newdir,"child",&child)==0);
+    assert(yn_ext2_remove(&fs,11,"empty",1)!=0);
+    assert(yn_ext2_remove(&fs,newdir,"child",0)==0);
+    assert(yn_ext2_remove(&fs,11,"empty",1)==0);
+    assert(yn_ext2_lookup(&fs,"/exf/empty",&found,NULL)!=0);
+    puts("Yumnei ext2 mount, lookup, read, overwrite and remove tests passed");
     return 0;
 }

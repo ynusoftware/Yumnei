@@ -30,7 +30,7 @@ FILES = {
     "etc/ypt/repos.d/stable.conf": (
         "# Signed Yumnei stable package repository\n"
         "name=Yumnei Stable\nchannel=stable\narchitecture=x86_64\n"
-        "base_url=https://theprojectcreatorof2amthoughts.github.io/YumneiPKG/\n"
+        "base_url=https://github.com/ynusoftware/YumneiPKG/\n"
         "index=repository/stable/x86_64/index.json\n"
         "signature=repository/stable/x86_64/index.json.sig\n"
     ),

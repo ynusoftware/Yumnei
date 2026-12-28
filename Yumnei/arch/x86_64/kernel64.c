@@ -11,6 +11,7 @@
 #endif
 #include "user_exec64.h"
 #include "../../kernel/user/yex.h"
+#include "net64.h"
 
 #define MB2_BOOT_MAGIC 0x36d76289u
 #define MB2_TAG_END 0u
@@ -365,7 +366,9 @@ static void device_status(void)
         console_write("not detected\n");
     }
 
-    console_write("Network: unavailable (network driver is not implemented)\n");
+    console_write(!net_regs ? "Network: no supported Ethernet card\n"
+                            : net_ip ? "Network: Ethernet connected\n"
+                                     : "Network: Ethernet card found, no address\n");
 }
 
 #include "syscalls64.h"

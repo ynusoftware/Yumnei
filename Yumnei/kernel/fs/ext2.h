@@ -48,6 +48,9 @@ int yn_ext2_read_inode(struct yn_ext2 *fs, uint32_t inode_number,
                        struct yn_ext2_inode *inode);
 int yn_ext2_lookup(struct yn_ext2 *fs, const char *absolute_path,
                    struct yn_ext2_inode *inode_out, uint32_t *inode_number_out);
+/* Remove a regular file, or an empty directory when allow_directory is set. */
+int yn_ext2_remove(struct yn_ext2 *fs, uint32_t parent, const char *name,
+                    int allow_directory);
 int yn_ext2_read_file(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
                       uint32_t offset, void *buffer, size_t length);
 /* Replace a regular file's contents, allocating or freeing blocks as needed. */

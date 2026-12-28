@@ -296,6 +296,7 @@ static void wr32(uint8_t *p, uint32_t v) { wr16(p, v); wr16(p + 2, v >> 16); }
 /* Static scratch space keeps these off the kernel stack (single-threaded). */
 static uint8_t super_buf[BS], group_buf[BS], map_buf[BS], data_buf[BS];
 static uint8_t inode_buf[BS], indirect_buf[BS], dir_buf[BS];
+static uint8_t remove_indirect[BS], remove_leaf[BS];
 
 static uint32_t group_count(const struct yn_ext2 *fs)
 {
@@ -559,4 +560,170 @@ int yn_ext2_mkdir(struct yn_ext2 *fs, uint32_t parent, const char *name,
     if (block_write(fs, gd_block, group_buf) != 0) return -1;
     *inode_number_out = number;
     return 0;
+}
+
+struct remove_lookup {
+    const char *name;
+    uint32_t number;
+};
+
+static int find_remove_entry(void *context, const struct yn_ext2_dirent *entry)
+{
+    struct remove_lookup *lookup = context;
+    if (!strcmp(lookup->name, entry->name)) {
+        lookup->number = entry->inode;
+        return 1;
+    }
+    return 0;
+}
+
+static int directory_has_children(void *context, const struct yn_ext2_dirent *entry)
+{
+    int *has_children = context;
+    if (strcmp(entry->name, ".") && strcmp(entry->name, "..")) {
+        *has_children = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int erase_directory_entry(struct yn_ext2 *fs, uint32_t parent,
+                                 uint32_t child, const char *name)
+{
+    struct yn_ext2_inode dir;
+    if (yn_ext2_read_inode(fs, parent, &dir) != 0 ||
+        (dir.mode & EXT2_MODE_TYPE) != EXT2_MODE_DIR) return -1;
+    for (uint32_t offset = 0; offset < dir.size;) {
+        uint32_t logical = offset / BS, physical;
+        if (file_block(fs, &dir, logical, &physical) != 0 ||
+            block_read(fs, physical, dir_buf) != 0) return -1;
+        uint32_t limit = dir.size - offset < BS ? dir.size - offset : BS;
+        uint32_t pos = 0, previous = UINT32_MAX;
+        while (pos + 8u <= limit) {
+            uint32_t ino = rd32(dir_buf + pos);
+            uint16_t record = rd16(dir_buf + pos + 4u);
+            uint8_t name_len = dir_buf[pos + 6u];
+            if (record < 8u || (record & 3u) || record > limit - pos ||
+                name_len > record - 8u) return -1;
+            if (ino == child && name_len == strlen(name) &&
+                !memcmp(dir_buf + pos + 8u, name, name_len)) {
+                if (previous != UINT32_MAX)
+                    wr16(dir_buf + previous + 4u,
+                         rd16(dir_buf + previous + 4u) + record);
+                else
+                    wr32(dir_buf + pos, 0);
+                return block_write(fs, physical, dir_buf);
+            }
+            previous = pos;
+            pos += record;
+        }
+        offset += limit;
+    }
+    return -1;
+}
+
+static int release_inode_blocks(struct yn_ext2 *fs, const struct yn_ext2_inode *inode)
+{
+    if (inode->blocks[14]) return -1;
+    for (unsigned i = 0; i < EXT2_DIRECT_BLOCKS; ++i)
+        if (inode->blocks[i] && free_block(fs, inode->blocks[i]) != 0) return -1;
+    uint32_t single = inode->blocks[EXT2_IND_BLOCK];
+    if (single) {
+        if (single >= fs->blocks_count || block_read(fs, single, remove_indirect) != 0)
+            return -1;
+        for (uint32_t i = 0; i < PER_BLOCK; ++i) {
+            uint32_t block = rd32(remove_indirect + i * 4u);
+            if (block && free_block(fs, block) != 0) return -1;
+        }
+        if (free_block(fs, single) != 0) return -1;
+    }
+    uint32_t doubly = inode->blocks[13];
+    if (doubly) {
+        if (doubly >= fs->blocks_count || block_read(fs, doubly, remove_indirect) != 0)
+            return -1;
+        for (uint32_t i = 0; i < PER_BLOCK; ++i) {
+            uint32_t leaf = rd32(remove_indirect + i * 4u);
+            if (!leaf) continue;
+            if (leaf >= fs->blocks_count || block_read(fs, leaf, remove_leaf) != 0)
+                return -1;
+            for (uint32_t j = 0; j < PER_BLOCK; ++j) {
+                uint32_t block = rd32(remove_leaf + j * 4u);
+                if (block && free_block(fs, block) != 0) return -1;
+            }
+            if (free_block(fs, leaf) != 0) return -1;
+        }
+        if (free_block(fs, doubly) != 0) return -1;
+    }
+    return 0;
+}
+
+static int release_inode_number(struct yn_ext2 *fs, uint32_t number, int is_directory)
+{
+    if (!number || number > fs->inodes_count) return -1;
+    if (block_read(fs, 1u, super_buf) != 0) return -1;
+    uint32_t first_inode = rd32(super_buf + 76u) ? rd32(super_buf + 84u) : 11u;
+    if (number < first_inode) return -1;
+    uint32_t group = (number - 1u) / fs->inodes_per_group;
+    uint32_t index = (number - 1u) % fs->inodes_per_group, gd_block;
+    uint8_t *gd = load_group(fs, group, &gd_block);
+    if (!gd) return -1;
+    if (is_directory && !rd16(gd + 16u)) return -1;
+    uint32_t bitmap = rd32(gd + 4u);
+    if (block_read(fs, bitmap, map_buf) != 0 ||
+        !(map_buf[index / 8u] & (1u << (index % 8u)))) return -1;
+    map_buf[index / 8u] &= (uint8_t)~(1u << (index % 8u));
+    if (block_write(fs, bitmap, map_buf) != 0) return -1;
+    wr16(gd + 14u, rd16(gd + 14u) + 1u);
+    if (is_directory) wr16(gd + 16u, rd16(gd + 16u) - 1u);
+    if (block_write(fs, gd_block, group_buf) != 0 ||
+        adjust_super(fs, 16u, 1) != 0) return -1;
+    return 0;
+}
+
+int yn_ext2_remove(struct yn_ext2 *fs, uint32_t parent, const char *name,
+                   int allow_directory)
+{
+    if (!fs || !fs->mounted || !fs->write_block || !name || !*name ||
+        !strcmp(name, ".") || !strcmp(name, "..") ||
+        strlen(name) > YN_EXT2_NAME_MAX) return -1;
+    for (const char *p = name; *p; ++p) if (*p == '/') return -1;
+    struct yn_ext2_inode parent_inode, child_inode;
+    if (yn_ext2_read_inode(fs, parent, &parent_inode) != 0 ||
+        (parent_inode.mode & EXT2_MODE_TYPE) != EXT2_MODE_DIR) return -1;
+    struct remove_lookup lookup = {name, 0};
+    int rc = yn_ext2_list_dir(fs, &parent_inode, find_remove_entry, &lookup);
+    if (rc < 0 || !lookup.number ||
+        yn_ext2_read_inode(fs, lookup.number, &child_inode) != 0) return -1;
+    int is_directory = (child_inode.mode & EXT2_MODE_TYPE) == EXT2_MODE_DIR;
+    if (is_directory) {
+        int has_children = 0;
+        if (!allow_directory ||
+            yn_ext2_list_dir(fs, &child_inode, directory_has_children, &has_children) < 0 ||
+            has_children) return -1;
+    } else if ((child_inode.mode & EXT2_MODE_TYPE) != EXT2_MODE_REG) {
+        return -1;
+    }
+
+    uint32_t table_block;
+    uint8_t *raw = load_inode_raw(fs, lookup.number, &table_block);
+    if (!raw) return -1;
+    uint16_t links = rd16(raw + 26u);
+    if (!links) return -1;
+    if (!is_directory && links > 1u) {
+        wr16(raw + 26u, links - 1u);
+        return block_write(fs, table_block, inode_buf);
+    }
+    if (erase_directory_entry(fs, parent, lookup.number, name) != 0) return -1;
+    if (is_directory) {
+        raw = load_inode_raw(fs, parent, &table_block);
+        if (!raw || rd16(raw + 26u) < 3u) return -1;
+        wr16(raw + 26u, rd16(raw + 26u) - 1u);
+        if (block_write(fs, table_block, inode_buf) != 0) return -1;
+    }
+    if (release_inode_blocks(fs, &child_inode) != 0) return -1;
+    raw = load_inode_raw(fs, lookup.number, &table_block);
+    if (!raw) return -1;
+    memset(raw, 0, 128u);
+    if (block_write(fs, table_block, inode_buf) != 0) return -1;
+    return release_inode_number(fs, lookup.number, is_directory);
 }

@@ -1,4 +1,5 @@
 /* System calls used by the programs in /exf. Included once by kernel64.c. */
+#include "net64.h"
 static char exec_args[512];
 static size_t exec_args_size;
 static int exec_argc;
@@ -32,6 +33,9 @@ static int list_collect(void *context, const char *name, uint32_t size)
 int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
 {
     char path[256];
+#ifdef YUMNEI_INSTALLER
+    char second_path[256];
+#endif
     switch (number) {
     case 2: /* arguments: NUL-separated strings, returns argc */
         if (exec_args_size > b || !yn_user_range(a, exec_args_size)) return -1;
@@ -79,6 +83,24 @@ int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
     case 12: return console_color();
     case 13: device_status(); return 0;
     case 14: return user_string(a, path, sizeof(path)) ? -1 : yn_rootfs_mkdir(path);
+    case 15:
+        if (b > 1u || user_string(a, path, sizeof(path))) return -1;
+        return yn_rootfs_remove(path, (int)b);
+#ifdef YUMNEI_INSTALLER
+    case 16:
+        if (user_string(a, path, sizeof(path)) ||
+            user_string(b, second_path, sizeof(second_path))) return -1;
+        return yn_rootfs_mount_iso(path, second_path);
+    case 17:
+        if (user_string(a, path, sizeof(path))) return -1;
+        return yn_rootfs_update_from_iso(path);
+#endif
+    case 18: {
+        char url[512];
+        if (user_string(a, url, sizeof(url)) || user_string(b, path, sizeof(path)))
+            return -3;
+        return net_download(url, path);
+    }
     default: return -1;
     }
 }
@@ -166,5 +188,11 @@ static void write_sys_files(void)
     append(p, "\n");
     sys_file("/sys/disk", text);
 
-    sys_file("/sys/network", "unavailable: no network driver\n");
+    if (net_init()) {
+        sys_file("/sys/network", "unavailable: no supported Ethernet card\n");
+    } else if (dhcp()) {
+        sys_file("/sys/network", "e1000: no address (check cable or DHCP)\n");
+    } else {
+        sys_file("/sys/network", "e1000: connected (DHCP)\n");
+    }
 }

@@ -26,12 +26,21 @@ LDFLAGS := -m elf_x86_64 -nostdlib -static -T linker64.ld
 
 C_SOURCES := arch/x86_64/kernel64.c arch/x86_64/ata64.c arch/x86_64/rootfs64.c \
              arch/x86_64/user_exec64.c arch/x86_64/libk.c kernel/user/elf_format.c kernel/drivers/console.c kernel/drivers/keyboard.c kernel/fs/ext2.c kernel/user/yex.c
+ifeq ($(INSTALLER_BUILD),1)
+C_SOURCES += kernel/fs/iso9660.c
+endif
 ASM_SOURCES := arch/x86_64/boot64.S arch/x86_64/user_entry64.S
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
 
-COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wrtf raex ypt help yex
+COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wp wrtf raex ypt help yex fetin
+ifeq ($(INSTALLER_BUILD),1)
+COMMANDS += mntu upd
+endif
 USER_CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -Wno-unused-function -Os -U_FORTIFY_SOURCE -I. -Iinclude -Iuser
+ifeq ($(INSTALLER_BUILD),1)
+USER_CFLAGS += -DYUMNEI_INSTALLER
+endif
 USER_BUILD := $(BUILD_DIR)/user
 
 .PHONY: all check limine-tools iso rootfs disk demo-yex demo-disk run run-demo run-disk test clean install-image
@@ -75,7 +84,7 @@ iso: $(ISO)
 
 .PHONY: installer-iso
 installer-iso: limine-tools
-	$(MAKE) -f Makefile.x86_64-smoke rootfs
+	$(MAKE) -f Makefile.x86_64-smoke rootfs INSTALLER_BUILD=1
 	$(MAKE) -f Makefile.x86_64-smoke build-x86_64/yumnei-x86_64.elf
 	$(PYTHON) tools/create_boot_disk.py --overwrite --limine --limine-dir ../tools/limine --limine-tool $(LIMINE_HOST_TOOL) --limine-config ../iso/boot/limine/limine.conf --rootfs build-x86_64/rootfs build-x86_64/installer-disk.img build-x86_64/yumnei-x86_64.elf ../iso/boot/limine/limine.conf
 	$(MAKE) -f Makefile.x86_64-smoke iso INSTALLER_BUILD=1 BUILD_DIR=build-x86_64-installer ISO=yumnei-installer-x86_64.iso LIMINE_CONFIG=../iso/boot/limine/installer.conf INSTALLER_IMAGE=build-x86_64/installer-disk.img
