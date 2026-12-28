@@ -30,6 +30,10 @@ ASM_SOURCES := arch/x86_64/boot64.S arch/x86_64/user_entry64.S
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
 
+COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wrtf raex ypt help yex
+USER_CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -Wno-unused-function -Os -U_FORTIFY_SOURCE -I. -Iinclude -Iuser
+USER_BUILD := $(BUILD_DIR)/user
+
 .PHONY: all check limine-tools iso rootfs disk demo-yex demo-disk run run-demo run-disk test clean install-image
 all: install-image
 
@@ -79,6 +83,12 @@ installer-iso: limine-tools
 rootfs:
 	mkdir -p $(ROOTFS_DIR)
 	$(PYTHON) tools/mkrootfs.py --force $(ROOTFS_DIR)
+	mkdir -p $(USER_BUILD)
+	set -e; for c in $(COMMANDS); do \
+	  $(CC) $(USER_CFLAGS) -DCMD_$$c -c user/cmd.c -o $(USER_BUILD)/$$c.o; \
+	  $(LD) -m elf_x86_64 -nostdlib -static -T user/user.ld $(USER_BUILD)/$$c.o -o $(USER_BUILD)/$$c.elf; \
+	  $(PYTHON) tools/yex.py convert $(USER_BUILD)/$$c.elf -o $(ROOTFS_DIR)/exf/$$c.yex; \
+	done
 
 demo-yex: rootfs
 	$(PYTHON) tools/mkhello_yex.py $(ROOTFS_DIR)/home/root/test.yex --message "Hello from Yumnei YEX!\\n"

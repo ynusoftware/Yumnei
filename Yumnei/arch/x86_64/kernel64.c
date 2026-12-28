@@ -308,149 +308,10 @@ static void shell_login(void)
     console_write("Welcome, ");console_write(logged_in_user);console_write(".\n");
     console_write("Note: username-only login; password authentication is not enabled.\n");
 }
-static int list_entry(void *context,const char *name,uint32_t size){
-    (void)context;console_write("  ");console_write(name);
-    if(size){console_write("  (");console_u32(size);console_write(" bytes)");}
-    console_write("\n");
-    return 0;
-}
-static int has_suffix(const char *name,const char *suffix){
-    size_t a=strlen(name),b=strlen(suffix);if(a<b)return 0;
-    name+=a-b;for(size_t i=0;i<b;i++){char x=name[i],y=suffix[i];if(x>='A'&&x<='Z')x=(char)(x+32);if(y>='A'&&y<='Z')y=(char)(y+32);if(x!=y)return 0;}return 1;
-}
 static int tokenize(char *line,char **argv){
     int argc=0;char *p=line;
     while(*p&&argc<(int)SHELL_ARGS){while(*p==' '||*p=='\t')*p++=0;if(!*p)break;argv[argc++]=p;while(*p&&*p!=' '&&*p!='\t')p++;if(*p)*p++=0;}
     return argc;
-}
-static int yex_load(const char *argument, char *filename, size_t filename_capacity,
-                     size_t *size_out, struct yn_yex_image *image)
-{
-    if (!argument || !*argument || strlen(argument) >= filename_capacity - 5u)
-        return -1;
-    size_t length = strlen(argument);
-    memcpy(filename, argument, length + 1u);
-    if (!has_suffix(filename, ".yex")) {
-        memcpy(filename + length, ".yex", 5u);
-    }
-    if (yn_rootfs_read(filename, yex_file, sizeof(yex_file), size_out) != 0)
-        return -2;
-    if (yn_yex_validate(yex_file, *size_out, image) != 0)
-        return -3;
-    return 0;
-}
-
-static void yex_usage(void)
-{
-    console_write("YEX - Yumnei Executable launcher\n");
-    console_write("Usage:\n");
-    console_write("  yex run <file>       execute a .yex program\n");
-    console_write("  yex verify <file>    validate a .yex executable\n");
-    console_write("  yex info <file>      show executable metadata\n");
-}
-
-static void yex_command(int argc, char **argv)
-{
-    if (argc == 1 || (argc == 2 && string_equal_ci(argv[1], "help") == 0)) {
-        yex_usage();
-        return;
-    }
-    const char *operation = "run";
-    const char *path = argv[1];
-    if (argc == 3 && (string_equal_ci(argv[1], "run") == 0 ||
-                      string_equal_ci(argv[1], "verify") == 0 ||
-                      string_equal_ci(argv[1], "info") == 0)) {
-        operation = argv[1];
-        path = argv[2];
-    } else if (argc != 2) {
-        yex_usage();
-        return;
-    }
-
-    char filename[160];
-    size_t size = 0;
-    struct yn_yex_image image;
-    int loaded = yex_load(path, filename, sizeof(filename), &size, &image);
-    if (loaded == -2) {
-        console_write("yex: file not found or too large: ");
-        console_write(path);
-        console_write("\n");
-        return;
-    }
-    if (loaded != 0) {
-        console_write("yex: invalid or unsupported YEX v1 executable\n");
-        return;
-    }
-
-    if (string_equal_ci(operation, "verify") == 0) {
-        console_write("YEX verified: ");
-        console_write(filename);
-        console_write("\n");
-        return;
-    }
-    if (string_equal_ci(operation, "info") == 0) {
-        const struct yn_yex_header *h = image.header;
-        console_write("File: "); console_write(filename); console_write("\n");
-        console_write("Format: YEX v"); console_u32(h->version); console_write("\n");
-        console_write("Architecture: x86-64\n");
-        console_write("File size: "); console_u32((uint32_t)h->file_size); console_write(" bytes\n");
-        console_write("Code size: "); console_u32((uint32_t)h->code_size); console_write(" bytes\n");
-        console_write("Data size: "); console_u32((uint32_t)h->data_size); console_write(" bytes\n");
-        console_write("Entry offset: "); console_u32((uint32_t)h->entry_offset); console_write("\n");
-        console_write("BSS size: "); console_u32(h->bss_size); console_write(" bytes\n");
-        console_write("Stack size: "); console_u32(h->stack_size); console_write(" bytes\n");
-        return;
-    }
-
-    const struct yn_yex_header *header = image.header;
-    uint64_t memory_size = header->code_size + header->data_size + header->bss_size;
-    if (memory_size > 1024u * 1024u || header->stack_size > 64u * 1024u) {
-        console_write("yex: executable exceeds the current runtime image or stack limit\n");
-        return;
-    }
-
-    console_write("Starting "); console_write(filename); console_write("\n");
-    int status = yn_yex_execute(yex_file, size);
-    console_write("yex: process exited with status ");
-    if (status < 0) console_write_char('-');
-    console_u32(status < 0 ? 0u - (uint32_t)status : (uint32_t)status);
-    console_write("\n");
-}
-
-static void shell_execute(const char *argument)
-{
-    if (!argument || strncmp(argument, "./", 2) != 0) {
-        console_write("exec: only local ./program execution is supported.\n");
-        return;
-    }
-    char *args[] = { "yex", "run", (char *)(argument + 2) };
-    yex_command(3, args);
-}
-
-static void raex_command(int argc, char **argv){
-    (void)argc; (void)argv;
-    console_write("raex: denied: kernel credential and privilege service is unavailable.\n");
-    console_write("No command was executed and no privileges were changed.\n");
-}
-
-static void ypt_command(int argc, char **argv){
-    if(argc==1 || (argc==2 && string_equal_ci(argv[1],"help")==0)){
-        console_write("YPT - Yumnei Package Tool\nUsage: ypt <status|db|help>\n");
-        return;
-    }
-    if(argc==2 && string_equal_ci(argv[1],"status")==0){
-        console_write("Database: /var/lib/ypt/installed.json\nRepositories: /etc/ypt/repos.d/\nMode: read-only inspection\n");
-        console_write("Install/remove/update require writable filesystem and native network services.\n");
-        return;
-    }
-    if(argc==2 && string_equal_ci(argv[1],"db")==0){
-        size_t size=0;
-        if(yn_rootfs_read("/var/lib/ypt/installed.json",yex_file,sizeof(yex_file),&size)!=0){console_write("ypt: cannot read package database\n");return;}
-        yn_console_write((const char *)yex_file,size);
-        if(!size || yex_file[size-1]!='\n') console_write("\n");
-        return;
-    }
-    console_write("ypt: unsupported operation; run ypt help\n");
 }
 /* The colour theme comes from -|/.thmconf, a line such as theme=amber. */
 static void apply_theme(void)
@@ -477,82 +338,7 @@ static void apply_theme(void)
     console_set_color(color);
 }
 
-static void shell_help(void){
-    console_write("Commands:\n");
-    console_write("  ls [path]             list a directory\n");
-    console_write("  cd <path>             change directory\n");
-    console_write("  pwd                   print current directory\n");
-    console_write("  cat <file>            print a text file\n");
-    console_write("  wrtf <file>           edit or create a text file\n");
-    console_write("  yex [run|verify|info] <file>  manage native YEX programs\n");
-    console_write("  ypt [status|db|help]   inspect package manager state\n");
-    console_write("  raex <command>         privileged command frontend (fails closed)\n");
-    console_write("  ./<program>           execute a local YEX program\n");
-    console_write("  whoami, uname         show session and system identity\n");
-    console_write("  status                show memory map, disk, and network status\n");
-    console_write("  echo                  print text\n");
-    console_write("  clear                 clear the screen\n");
-    console_write("  help                  show this help\n");
-    console_write("  exit                  keep the system shell running\n");
-}
-static void shell_list(const char *path){
-    if(yn_rootfs_list(path,list_entry,NULL)!=0)console_write("ls: cannot read directory\n");
-}
-static void shell_cat(const char *path){
-    size_t size=0;if(yn_rootfs_read(path,yex_file,sizeof(yex_file),&size)!=0){console_write("cat: file not found or too large\n");return;}
-    yn_console_write((const char *)yex_file,size);if(!size||yex_file[size-1]!='\n')console_write("\n");
-}
-static void shell_lsf(const char *path)
-{
-    size_t size = 0;
-    if (yn_rootfs_read(path, yex_file, sizeof(yex_file), &size) != 0) {
-        console_write("lsf: cannot read file\n");
-        return;
-    }
 
-    uint32_t line_number = 1u;
-    size_t start = 0;
-    for (size_t i = 0; i < size; ++i) {
-        if (yex_file[i] == '\n') {
-            size_t line_length = i - start;
-            if (line_length != 0u) {
-                uint32_t digits = 1u;
-                for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
-                for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
-                    console_write_char(' ');
-                console_u32(line_number++);
-                console_write_char('\t');
-                yn_console_write((const char *)yex_file + start, line_length);
-            } else {
-                console_write("      ");
-            }
-            console_write_char('\n');
-            start = i + 1u;
-        }
-    }
-    if (start < size) {
-        uint32_t digits = 1u;
-        for (uint32_t n = line_number; n >= 10u; n /= 10u) ++digits;
-        for (uint32_t pad = digits < 6u ? 6u - digits : 0u; pad; --pad)
-            console_write_char(' ');
-        console_u32(line_number);
-        console_write_char('\t');
-        yn_console_write((const char *)yex_file + start, size - start);
-        console_write_char('\n');
-    }
-}
-
-#include "wrtf64.h"
-
-static void shell_echo(char **argv,int argc){
-    for(int i=1;i<argc;i++){if(i>1)console_write_char(' ');const char *word = argv[i];
-        if (word[0] == '-' && word[1] == '|' && (!word[2] || word[2] == '/')) {
-            console_write(yn_rootfs_home());
-            word += 2;
-        }
-        console_write(word);}
-    console_write("\n");
-}
 
 static void device_status(void)
 {
@@ -582,6 +368,8 @@ static void device_status(void)
     console_write("Network: unavailable (network driver is not implemented)\n");
 }
 
+#include "syscalls64.h"
+
 static void shell_loop(void)
 {
     char line[SHELL_LINE_MAX];
@@ -608,49 +396,29 @@ static void shell_loop(void)
         (void)read_shell_command(prompt,line,sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
-        if (!string_equal_ci(argv[0], "help")) {
-            shell_help();
-        } else if (!string_equal_ci(argv[0], "ls")) {
-            if (argc > 2) console_write("Usage: ls [path]\n");
-            else shell_list(argc == 2 ? argv[1] : yn_rootfs_cwd());
-        } else if (!string_equal_ci(argv[0], "pwd")) {
-            if (argc != 1) console_write("Usage: pwd\n");
-            else { console_write(yn_rootfs_cwd()); console_write("\n"); }
-        } else if (!string_equal_ci(argv[0], "cd")) {
+        /* Only what must change the shell itself is built in. */
+        if (!string_equal_ci(argv[0], "cd")) {
             if (argc != 2 || yn_rootfs_chdir(argv[1]) != 0)
                 console_write("cd: directory not found\n");
-        } else if (!string_equal_ci(argv[0], "cat")) {
-            if (argc != 2) console_write("Usage: cat <file>\n");
-            else shell_cat(argv[1]);
-        } else if (!string_equal_ci(argv[0], "wrtf")) {
-            if (argc != 2) console_write("Usage: wrtf <file>\n");
-            else shell_wrtf(argv[1]);
-        } else if (!string_equal_ci(argv[0], "lsf")) {
-            if (argc != 2) console_write("Usage: lsf <file>\n");
-            else shell_lsf(argv[1]);
-        } else if (!string_equal_ci(argv[0], "yex")) {
-            yex_command(argc, argv);
-        } else if (!string_equal_ci(argv[0], "ypt")) {
-            ypt_command(argc, argv);
-        } else if (!string_equal_ci(argv[0], "raex")) {
-            raex_command(argc, argv);
-        } else if (!string_equal_ci(argv[0], "status")) {
-            if (argc != 1) console_write("Usage: status\n");
-            else device_status();
-        } else if (!string_equal_ci(argv[0], "whoami")) {
-            console_write(logged_in_user);console_write("\n");
-        } else if (!string_equal_ci(argv[0], "uname")) {
-            console_write("Yumnei 2.1 x86_64\n");
-        } else if (!string_equal_ci(argv[0], "echo")) {
-            shell_echo(argv, argc);
-        } else if (!string_equal_ci(argv[0], "clear")) {
-            console_clear();
-        } else if (!string_equal_ci(argv[0], "exit")) {
+            continue;
+        }
+        if (!string_equal_ci(argv[0], "exit")) {
             console_write("The system shell cannot be exited.\n");
-        } else if (!strncmp(argv[0], "./", 2)) {
-            if (argc != 1) console_write("Usage: ./<program>\n");
-            else shell_execute(argv[0]);
-        } else {
+            continue;
+        }
+        char path[SHELL_LINE_MAX + 16u];
+        size_t n = strlen(argv[0]);
+        if (!strncmp(argv[0], "./", 2)) { /* local program */
+            memcpy(path, argv[0] + 2, n - 1u);
+            if (n < 6u || strcmp(argv[0] + n - 4u, ".yex")) memcpy(path + n - 2u, ".yex", 5u);
+            if (run_program(path, argc, argv, 1) != 0) console_write("yex: cannot run program\n");
+            continue;
+        }
+        memcpy(path, "/exf/", 5u);
+        for (size_t i = 0; i < n; ++i)
+            path[5u + i] = argv[0][i] >= 'A' && argv[0][i] <= 'Z' ? (char)(argv[0][i] + 32) : argv[0][i];
+        memcpy(path + 5u + n, ".yex", 5u);
+        if (run_program(path, argc, argv, 0) != 0) {
             console_write("Unknown command: ");
             console_write(argv[0]);
             console_write("\n");
@@ -676,6 +444,7 @@ void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
     console_write("Yumnei: mounted ext2 root; /exf and /home/root available.\n");
     if(yn_user_init()!=0){console_write("Yumnei: fatal: cannot initialize user-mode execution.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: YEX v1 x86-64 user execution enabled.\n");
+    write_sys_files();
     shell_loop();
     for(;;)__asm__ volatile("cli; hlt");
 }

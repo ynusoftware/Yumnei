@@ -441,23 +441,24 @@ int yn_ext2_write_file(struct yn_ext2 *fs, uint32_t inode_number,
 }
 
 static void set_entry(uint8_t *at, uint32_t inode, uint32_t record,
-                      const char *name, size_t length, int typed)
+                      const char *name, size_t length, int type)
 {
     wr32(at, inode);
     wr16(at + 4u, record);
     at[6] = (uint8_t)length;
-    at[7] = typed ? 1u : 0u; /* regular file */
+    at[7] = (uint8_t)type;
     memcpy(at + 8u, name, length);
 }
 
 /* Link an inode into a directory, splitting a record or adding a block. */
-static int add_entry(struct yn_ext2 *fs, uint32_t directory, uint32_t child, const char *name)
+static int add_entry_typed(struct yn_ext2 *fs, uint32_t directory, uint32_t child,
+                           const char *name, int kind)
 {
     struct yn_ext2_inode dir;
     if (yn_ext2_read_inode(fs, directory, &dir) != 0) return -1;
     size_t length = strlen(name);
     uint32_t need = (uint32_t)((8u + length + 3u) & ~3u);
-    int typed = (fs->feature_incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) != 0;
+    int typed = (fs->feature_incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) ? kind : 0;
     uint32_t blocks = dir.size / BS;
     for (uint32_t logical = 0; logical < blocks; ++logical) {
         uint32_t physical;
@@ -507,7 +508,55 @@ int yn_ext2_create_file(struct yn_ext2 *fs, uint32_t directory, const char *name
     wr16(raw, 0x81A4u);      /* regular file, rw-r--r-- */
     wr16(raw + 26u, 1u);     /* link count */
     if (block_write(fs, table_block, inode_buf) != 0 ||
-        add_entry(fs, directory, number, name) != 0) return -1;
+        add_entry_typed(fs, directory, number, name, 1) != 0) return -1;
+    *inode_number_out = number;
+    return 0;
+}
+
+int yn_ext2_mkdir(struct yn_ext2 *fs, uint32_t parent, const char *name,
+                  uint32_t *inode_number_out)
+{
+    if (!fs || !fs->mounted || !fs->write_block || !name || !*name ||
+        strlen(name) > YN_EXT2_NAME_MAX || !inode_number_out) return -1;
+    struct yn_ext2_inode dir;
+    if (yn_ext2_read_inode(fs, parent, &dir) != 0 ||
+        (dir.mode & EXT2_MODE_TYPE) != EXT2_MODE_DIR) return -1;
+    /* Room for the new directory's block and possibly one more in the parent. */
+    if (block_read(fs, 1u, super_buf) != 0 || rd32(super_buf + 12u) < 2u) return -1;
+    uint32_t number = allocate(fs, 1);
+    if (!number) return -1;
+    uint32_t block = allocate(fs, 0);
+    if (!block) return -1;
+
+    int typed = (fs->feature_incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) != 0;
+    memset(dir_buf, 0, BS);
+    set_entry(dir_buf, number, 12u, ".", 1u, 0);
+    set_entry(dir_buf + 12, parent, BS - 12u, "..", 2u, 0);
+    if (typed) dir_buf[7] = dir_buf[19] = 2u;
+    if (block_write(fs, block, dir_buf) != 0) return -1;
+
+    uint32_t table_block;
+    uint8_t *raw = load_inode_raw(fs, number, &table_block);
+    if (!raw) return -1;
+    memset(raw, 0, 128u);
+    wr16(raw, 0x41EDu);          /* directory, rwxr-xr-x */
+    wr32(raw + 4u, BS);
+    wr16(raw + 26u, 2u);         /* "." and the parent's entry */
+    wr32(raw + 28u, BS / 512u);
+    wr32(raw + 40u, block);
+    if (block_write(fs, table_block, inode_buf) != 0) return -1;
+
+    if (add_entry_typed(fs, parent, number, name, 2u) != 0) return -1;
+    raw = load_inode_raw(fs, parent, &table_block);
+    if (!raw) return -1;
+    wr16(raw + 26u, rd16(raw + 26u) + 1u); /* the child's ".." */
+    if (block_write(fs, table_block, inode_buf) != 0) return -1;
+
+    uint32_t gd_block;
+    uint8_t *gd = load_group(fs, (number - 1u) / fs->inodes_per_group, &gd_block);
+    if (!gd) return -1;
+    wr16(gd + 16u, rd16(gd + 16u) + 1u); /* directories in this group */
+    if (block_write(fs, gd_block, group_buf) != 0) return -1;
     *inode_number_out = number;
     return 0;
 }

@@ -55,6 +55,8 @@ int yn_ext2_write_file(struct yn_ext2 *fs, uint32_t inode_number,
                        const void *buffer, size_t length);
 int yn_ext2_create_file(struct yn_ext2 *fs, uint32_t directory,
                         const char *name, uint32_t *inode_number_out);
+int yn_ext2_mkdir(struct yn_ext2 *fs, uint32_t parent,
+                  const char *name, uint32_t *inode_number_out);
 int yn_ext2_list_dir(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
                      int (*visit)(void *context, const struct yn_ext2_dirent *entry),
                      void *context);

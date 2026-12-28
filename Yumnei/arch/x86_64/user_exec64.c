@@ -57,7 +57,7 @@ static uint64_t user_pd[512] __attribute__((aligned(4096)));
 static uint64_t user_pt[512] __attribute__((aligned(4096)));
 static uint8_t user_image[USER_IMAGE_MAX] __attribute__((aligned(4096)));
 static uint8_t user_stack[USER_STACK_SIZE] __attribute__((aligned(4096)));
-static uint8_t kernel_user_stack[16384] __attribute__((aligned(16)));
+static uint8_t kernel_user_stack[65536] __attribute__((aligned(16)));
 static uint32_t user_image_bytes;
 extern volatile uint8_t yn_user_exit_requested;
 static volatile int user_exit_status;
@@ -108,7 +108,8 @@ int yn_user_init(void){
     __asm__ volatile("lidt %0"::"m"(pointer));
     return map_user_region();
 }
-static int user_range(uint64_t address,uint64_t length){
+extern int64_t yn_syscall(uint64_t number,uint64_t a,uint64_t b,uint64_t c);
+int yn_user_range(uint64_t address,uint64_t length){
     if(length>USER_REGION_SIZE||address>UINT64_MAX-length)return 0;
     uint64_t end=address+length;
     uint64_t image_end=USER_BASE+user_image_bytes;
@@ -125,7 +126,7 @@ void yn_user_syscall_dispatch(struct yn_int_frame *frame){
         break;
     case 1: /* write(fd in rdi, buffer in rsi, length in rdx) */
         if((frame->rdi!=1u&&frame->rdi!=2u)||frame->rdx>4096u||
-           !user_range(frame->rsi,frame->rdx)){
+           !yn_user_range(frame->rsi,frame->rdx)){
             frame->rax=(uint64_t)-1;
             break;
         }
@@ -133,7 +134,7 @@ void yn_user_syscall_dispatch(struct yn_int_frame *frame){
         frame->rax=frame->rdx;
         break;
     default:
-        frame->rax=(uint64_t)-1;
+        frame->rax=(uint64_t)yn_syscall(frame->rax,frame->rdi,frame->rsi,frame->rdx);
         break;
     }
 }

@@ -109,3 +109,14 @@ int yn_rootfs_exists(const char *path){
     char full[YN_EXT2_PATH_MAX];struct yn_ext2_inode inode;
     return mounted&&normalize(path,full,sizeof(full))==0&&yn_ext2_lookup(&rootfs,full,&inode,NULL)==0;
 }
+
+int yn_rootfs_mkdir(const char *path){
+    char full[YN_EXT2_PATH_MAX];struct yn_ext2_inode inode;uint32_t parent=0,number=0;
+    if(!mounted||!path||!*path||normalize(path,full,sizeof(full))!=0)return -1;
+    if(yn_ext2_lookup(&rootfs,full,&inode,NULL)==0)return -1;
+    char *slash=NULL;for(char *q=full;*q;q++)if(*q=='/')slash=q;
+    if(!slash||!slash[1])return -1;
+    *slash=0;
+    if(yn_ext2_lookup(&rootfs,slash==full?"/":full,&inode,&parent)!=0)return -1;
+    return yn_ext2_mkdir(&rootfs,parent,slash+1,&number);
+}

@@ -1,17 +1,13 @@
-/* wrtf: a small nano-style editor. Included once by kernel64.c. */
+/* wrtf: a small nano-style editor. Part of /exf/wrtf.yex. */
 #define WRTF_CAPACITY 65536u
 #define WRTF_ROWS 21u     /* text rows 1..21 */
 #define WRTF_TAB 4u
 static char wrtf_buffer[WRTF_CAPACITY];
 static char wrtf_clip[WRTF_CAPACITY];
 static size_t wrtf_length, wrtf_cursor, wrtf_top, wrtf_clip_length;
-static volatile uint16_t *const wrtf_vga = (volatile uint16_t *)0xb8000;
+static uint16_t wrtf_vga[2000];
+static unsigned wrtf_at; /* cursor cell */
 
-static void wrtf_memmove(char *to, const char *from, size_t n)
-{
-    if (to < from) while (n--) *to++ = *from++;
-    else while (n--) to[n] = from[n];
-}
 static void wrtf_put(unsigned x, unsigned y, char c, uint8_t color)
 {
     if (x < 80u && y < 25u) wrtf_vga[y * 80u + x] = (uint16_t)(uint8_t)c | ((uint16_t)color << 8);
@@ -25,14 +21,7 @@ static void wrtf_fill(unsigned y, uint8_t color)
 {
     for (unsigned x = 0; x < 80u; ++x) wrtf_put(x, y, ' ', color);
 }
-static void wrtf_cursor_at(unsigned x, unsigned y)
-{
-    uint16_t at = (uint16_t)(y * 80u + x);
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)0x0f), "Nd"((uint16_t)0x3d4));
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)at), "Nd"((uint16_t)0x3d5));
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)0x0e), "Nd"((uint16_t)0x3d4));
-    __asm__ volatile("outb %0,%1" :: "a"((uint8_t)(at >> 8)), "Nd"((uint16_t)0x3d5));
-}
+static void wrtf_cursor_at(unsigned x, unsigned y) { wrtf_at = y * 80u + x; }
 static size_t wrtf_line_start(size_t pos)
 {
     while (pos && wrtf_buffer[pos - 1u] != '\n') --pos;
@@ -119,9 +108,8 @@ static void wrtf_draw(const char *path, int dirty, const char *status)
 }
 static int wrtf_key(void)
 {
-    int key;
-    while ((key = keyboard_poll_key()) < 0) __asm__ volatile("pause");
-    return key;
+    sys(SYS_SCREEN, (long)wrtf_vga, (long)wrtf_at, 0); /* show the frame, then wait */
+    return keyboard_poll_key();
 }
 /* One-line prompt on the status row. Returns 0 on Enter, -1 on Ctrl+C. */
 static int wrtf_prompt(const char *label, char *value, size_t capacity)
@@ -141,14 +129,14 @@ static int wrtf_prompt(const char *label, char *value, size_t capacity)
 static void wrtf_insert(const char *data, size_t n)
 {
     if (n > WRTF_CAPACITY - 1u - wrtf_length) return;
-    wrtf_memmove(wrtf_buffer + wrtf_cursor + n, wrtf_buffer + wrtf_cursor, wrtf_length - wrtf_cursor);
+    memmove(wrtf_buffer + wrtf_cursor + n, wrtf_buffer + wrtf_cursor, wrtf_length - wrtf_cursor);
     memcpy(wrtf_buffer + wrtf_cursor, data, n);
     wrtf_length += n;
     wrtf_cursor += n;
 }
 static void wrtf_remove(size_t at, size_t n)
 {
-    wrtf_memmove(wrtf_buffer + at, wrtf_buffer + at + n, wrtf_length - at - n);
+    memmove(wrtf_buffer + at, wrtf_buffer + at + n, wrtf_length - at - n);
     wrtf_length -= n;
 }
 static void shell_wrtf(const char *argument)
