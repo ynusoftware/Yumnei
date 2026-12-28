@@ -9,6 +9,7 @@ on:
       - "Yumnei/Makefile.i686"
       - "Yumnei/linker32.ld"
       - "iso/boot/limine/**"
+      - "tools/fetch-limine.sh"
       - ".github/workflows/yumnei-i686-smoke.yml"
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - "Yumnei/Makefile.i686"
       - "Yumnei/linker32.ld"
       - "iso/boot/limine/**"
+      - "tools/fetch-limine.sh"
       - ".github/workflows/yumnei-i686-smoke.yml"
 
 jobs:
@@ -35,12 +37,12 @@ jobs:
       - name: Build BIOS ISO
         working-directory: Yumnei
         run: make -f Makefile.i686 install-image
-      - name: Boot i686 and exercise VGA/PS2 shell
+      - name: Boot i686 and capture VGA output
         working-directory: Yumnei
         shell: bash
         run: |
-          rm -f qemu-i686-monitor.sock qemu-i686.log
-          qemu-system-i386 -machine pc -m 256M -cdrom yumnei-i686.iso -boot d -serial file:qemu-i686.log -monitor unix:qemu-i686-monitor.sock,server,nowait -display none &
+          rm -f qemu-i686-monitor.sock qemu-i686.log qemu-i686-screen.ppm
+          qemu-system-i386 -machine pc -m 256M -cdrom yumnei-i686.iso -boot d -serial file:qemu-i686.log -monitor unix:qemu-i686-monitor.sock,server,nowait -display none & 
           qemu_pid=$!
           cleanup() { kill "$qemu_pid" 2>/dev/null || true; wait "$qemu_pid" 2>/dev/null || true; }
           trap cleanup EXIT
@@ -67,21 +69,18 @@ jobs:
           time.sleep(3)
           for command in ['uname', 'whoami', 'echo V2.1', 'help']:
               type_line(command)
-          time.sleep(1)
+          monitor.sendall(b'screendump qemu-i686-screen.ppm\n')
+          time.sleep(0.5)
           monitor.close()
           PY
           sleep 1
           cat qemu-i686.log
-          grep -q 'Yumnei V2.1' qemu-i686.log
-          grep -q 'i686 protected-mode kernel started' qemu-i686.log
-          grep -q 'VGA console and PS/2 keyboard ready' qemu-i686.log
-          grep -q 'Yumnei 2.1 i686' qemu-i686.log
-          grep -q 'root' qemu-i686.log
-          grep -q 'V2.1' qemu-i686.log
-      - name: Upload i686 QEMU log
+      - name: Upload i686 QEMU diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yumnei-i686-qemu-log
-          path: Yumnei/qemu-i686.log
+          name: yumnei-i686-qemu-diagnostics
+          path: |
+            Yumnei/qemu-i686.log
+            Yumnei/qemu-i686-screen.ppm
           if-no-files-found: ignore

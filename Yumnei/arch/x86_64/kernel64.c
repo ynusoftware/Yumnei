@@ -5,22 +5,59 @@
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include "rootfs64.h"
+#include "ata64.h"
+#ifdef YUMNEI_INSTALLER
+#include "installer_ui.h"
+#endif
 #include "user_exec64.h"
 #include "../../kernel/user/yex.h"
 
 #define MB2_BOOT_MAGIC 0x36d76289u
 #define MB2_TAG_END 0u
+#define MB2_TAG_MODULE 3u
 #define MB2_TAG_MMAP 6u
 #define MB2_MAX_INFO_SIZE (1024u * 1024u)
 #define BOOTSTRAP_IDENTITY_LIMIT (1ull << 30)
 #define YEX_FILE_MAX (1024u * 1024u + 80u)
 #define SHELL_LINE_MAX 160u
-#define SHELL_ARGS 4u
+#define SHELL_ARGS (SHELL_LINE_MAX / 2u)
 
 struct mb2_info_header { uint32_t total_size; uint32_t reserved; };
 struct mb2_tag { uint32_t type; uint32_t size; };
 struct mb2_mmap_tag { uint32_t type,size,entry_size,entry_version; };
 struct mb2_mmap_entry { uint64_t base,length; uint32_t type,reserved; } __attribute__((packed));
+
+struct mb2_module_tag { uint32_t type,size,start,end; } __attribute__((packed));
+
+/* The installer ISO carries exactly one raw, prebuilt target-disk image as a
+   Multiboot2 module. Only low identity-mapped memory is accepted. */
+static int find_installer_module(uint32_t address,const uint8_t **module,uint32_t *length){
+    if(!address||(address&7u)||(uint64_t)address+8u>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+    const struct mb2_info_header *info=(const struct mb2_info_header *)(uintptr_t)address;
+    uint32_t total=info->total_size;
+    if(total<16u||total>MB2_MAX_INFO_SIZE||(uint64_t)address+total>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+    const uint8_t *bytes=(const uint8_t *)(uintptr_t)address;
+    uint32_t offset=8u;int found=0;
+    while(offset<=total-8u){
+        const struct mb2_tag *tag=(const struct mb2_tag *)(bytes+offset);
+        if(tag->size<8u||tag->size>total-offset)return -1;
+        if(tag->type==MB2_TAG_END)break;
+        if(tag->type==MB2_TAG_MODULE){
+            if(found||tag->size<17u)return -1;
+            const struct mb2_module_tag *m=(const struct mb2_module_tag *)tag;
+            if(m->end<=m->start||m->start>=BOOTSTRAP_IDENTITY_LIMIT||
+               m->end>BOOTSTRAP_IDENTITY_LIMIT)return -1;
+            *module=(const uint8_t *)(uintptr_t)m->start;
+            *length=m->end-m->start;
+            found=1;
+        }
+        uint32_t aligned=(tag->size+7u)&~7u;
+        if(aligned<tag->size||aligned>total-offset)return -1;
+        offset+=aligned;
+    }
+    return found?0:-1;
+}
+
 
 void yn_console_write(const char *data,size_t length){if(!data)return;for(size_t i=0;i<length;i++)console_write_char(data[i]);}
 static char keyboard_read_char(void) { return keyboard_getchar(); }
@@ -46,9 +83,27 @@ static void console_u32(uint32_t value){
     while(value&&count<sizeof(digits)){digits[count++]=(char)('0'+value%10u);value/=10u;}
     while(count)console_write_char(digits[--count]);
 }
+static void console_u64(uint64_t value)
+{
+    char digits[20];
+    uint32_t count = 0;
+    if (!value) {
+        console_write_char('0');
+        return;
+    }
+    while (value && count < sizeof(digits)) {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    }
+    while (count) console_write_char(digits[--count]);
+}
 static const char *memory_type_name(uint32_t type){
     switch(type){case 1:return "available";case 2:return "reserved";case 3:return "ACPI-reclaimable";case 4:return "ACPI-NVS";case 5:return "bad";default:return "unknown";}
 }
+static uint32_t boot_mmap_regions;
+static uint32_t boot_mmap_usable_regions;
+static int boot_mmap_valid;
+
 static int parse_multiboot2_memory_map(uint32_t address){
     console_write("MMAP: A entry\n");
     if(!address||(address&7u)||(uint64_t)address+sizeof(struct mb2_info_header)>BOOTSTRAP_IDENTITY_LIMIT){
@@ -100,6 +155,9 @@ static int parse_multiboot2_memory_map(uint32_t address){
         offset+=aligned;
     }
     if(!found_end||!found_map)return -1;
+    boot_mmap_regions=regions;
+    boot_mmap_usable_regions=usable;
+    boot_mmap_valid=1;
     console_write("Yumnei: validated memory map; regions=");console_u32(regions);
     console_write(", usable=");console_u32(usable);console_write(".\n");
     return 0;
@@ -136,6 +194,7 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
     if (!buffer || capacity < 2u) return -1;
     console_write(prompt);
     size_t length = 0;
+    buffer[0] = 0;
     size_t history_pos = shell_history_count;
     char draft[SHELL_LINE_MAX] = {0};
 
@@ -352,7 +411,8 @@ static void yex_command(int argc, char **argv)
     console_write("Starting "); console_write(filename); console_write("\n");
     int status = yn_yex_execute(yex_file, size);
     console_write("yex: process exited with status ");
-    console_u32((uint32_t)status);
+    if (status < 0) console_write_char('-');
+    console_u32(status < 0 ? 0u - (uint32_t)status : (uint32_t)status);
     console_write("\n");
 }
 
@@ -403,6 +463,7 @@ static void shell_help(void){
     console_write("  raex <command>         privileged command frontend (fails closed)\n");
     console_write("  ./<program>           execute a local YEX program\n");
     console_write("  whoami, uname         show session and system identity\n");
+    console_write("  status                show memory map, disk, and network status\n");
     console_write("  echo                  print text\n");
     console_write("  clear                 clear the screen\n");
     console_write("  help                  show this help\n");
@@ -572,6 +633,7 @@ static void shell_wrtf(const char *path)
     wrtf_buffer[length] = 0;
     size_t cursor = 0;
     int dirty = 0;
+    int save_failed = 0;
     wrtf_render(path, length, cursor, dirty);
     for (;;) {
         int key = keyboard_poll_key();
@@ -580,6 +642,7 @@ static void shell_wrtf(const char *path)
             if (yn_rootfs_write(path, wrtf_buffer, length) == 0) {
                 dirty = 0;
             } else {
+                save_failed = 1;
                 /* Keep the edit buffer intact if ext2 cannot store its size. */
                 dirty = 1;
             }
@@ -642,6 +705,10 @@ static void shell_wrtf(const char *path)
         }
     wrtf_refresh:
         wrtf_render(path, length, cursor, dirty);
+        if (save_failed) {
+            console_write("SAVE FAILED: file may be too large for its disk blocks.\n");
+            save_failed = 0;
+        }
     }
 }
 
@@ -649,6 +716,35 @@ static void shell_echo(char **argv,int argc){
     for(int i=1;i<argc;i++){if(i>1)console_write_char(' ');console_write(argv[i]);}
     console_write("\n");
 }
+
+static void device_status(void)
+{
+    console_write("Yumnei device status\n");
+    console_write("Memory map: ");
+    if (boot_mmap_valid) {
+        console_write("validated; regions=");
+        console_u32(boot_mmap_regions);
+        console_write(", usable=");
+        console_u32(boot_mmap_usable_regions);
+        console_write("\n");
+    } else {
+        console_write("unavailable\n");
+    }
+
+    uint64_t sectors = yn_ata64_sector_count();
+    console_write("Primary-master disk: ");
+    if (sectors) {
+        console_write("detected; sectors=");
+        console_u64(sectors);
+        console_write("; LBA48=");
+        console_write(yn_ata64_has_lba48() ? "yes\n" : "no\n");
+    } else {
+        console_write("not detected\n");
+    }
+
+    console_write("Network: unavailable (network driver is not implemented)\n");
+}
+
 static void shell_loop(void)
 {
     char line[SHELL_LINE_MAX];
@@ -693,6 +789,9 @@ static void shell_loop(void)
             ypt_command(argc, argv);
         } else if (!string_equal_ci(argv[0], "raex")) {
             raex_command(argc, argv);
+        } else if (!string_equal_ci(argv[0], "status")) {
+            if (argc != 1) console_write("Usage: status\n");
+            else device_status();
         } else if (!string_equal_ci(argv[0], "whoami")) {
             console_write(logged_in_user);console_write("\n");
         } else if (!string_equal_ci(argv[0], "uname")) {
@@ -719,6 +818,14 @@ void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");
     if(parse_multiboot2_memory_map(multiboot_info)!=0){console_write("Yumnei: unsafe boot memory map.\n");for(;;)__asm__ volatile("cli; hlt");}
+#ifdef YUMNEI_INSTALLER
+    const uint8_t *install_image=NULL;uint32_t install_image_size=0;
+    if(find_installer_module(multiboot_info,&install_image,&install_image_size)!=0){
+        console_write("Yumnei installer: installation image module missing or outside mapped memory.\\n");
+    }
+    yn_installer_ui(install_image,install_image_size);
+    for(;;)__asm__ volatile("cli; hlt");
+#endif
     console_write("Yumnei: probing primary-master disk and mounting ext2 root...\n");
     if(yn_rootfs_init()!=0){console_write("Yumnei: fatal: cannot mount ext2 root filesystem. Attach a Yumnei disk image.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: mounted ext2 root; /exf and /home/root available.\n");
