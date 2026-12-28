@@ -50,9 +50,11 @@ int yn_ext2_lookup(struct yn_ext2 *fs, const char *absolute_path,
                    struct yn_ext2_inode *inode_out, uint32_t *inode_number_out);
 int yn_ext2_read_file(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
                       uint32_t offset, void *buffer, size_t length);
-/* Overwrite an existing regular file without allocating or freeing ext2 blocks. */
+/* Replace a regular file's contents, allocating or freeing blocks as needed. */
 int yn_ext2_write_file(struct yn_ext2 *fs, uint32_t inode_number,
                        const void *buffer, size_t length);
+int yn_ext2_create_file(struct yn_ext2 *fs, uint32_t directory,
+                        const char *name, uint32_t *inode_number_out);
 int yn_ext2_list_dir(struct yn_ext2 *fs, const struct yn_ext2_inode *inode,
                      int (*visit)(void *context, const struct yn_ext2_dirent *entry),
                      void *context);

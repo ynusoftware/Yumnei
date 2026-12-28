@@ -128,6 +128,8 @@ static int ps2_translate_scancode(u8 scancode)
             case 0x47u: return KEY_HOME;
             case 0x4Fu: return KEY_END;
             case 0x53u: return KEY_DELETE;
+            case 0x49u: return KEY_PAGE_UP;
+            case 0x51u: return KEY_PAGE_DOWN;
             default: return -1;
         }
     }

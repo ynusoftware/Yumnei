@@ -40,6 +40,7 @@ FILES = {
         "shell=/exf/sh\n"
         "login_prompt=user:\\s\n"
     ),
+    "home/root/.thmconf": "# Themes: green, amber, blue, pink, white\ntheme=green\n",
     "home/root/.profile": (
         "# Yumnei root profile\n"
         "export PATH=/exf:/ess/bin\n"

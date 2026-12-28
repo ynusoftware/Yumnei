@@ -6,7 +6,7 @@
 #define VGA_WIDTH 80u
 #define VGA_HEIGHT 25u
 #define VGA_CELLS (VGA_WIDTH * VGA_HEIGHT)
-#define VGA_COLOR 0x0Au
+static uint8_t vga_color = 0x0Au;
 #define TAB_WIDTH 4u
 #define COM1 0x3F8u
 
@@ -49,7 +49,7 @@ static void scroll_up(void)
         VGA_TEXT_BUFFER[i] = VGA_TEXT_BUFFER[i + VGA_WIDTH];
 
     for (uint32_t i = VGA_WIDTH * (VGA_HEIGHT - 1u); i < VGA_CELLS; ++i)
-        VGA_TEXT_BUFFER[i] = (uint16_t)' ' | ((uint16_t)VGA_COLOR << 8);
+        VGA_TEXT_BUFFER[i] = (uint16_t)' ' | ((uint16_t)vga_color << 8);
 
     cursor_pos = cursor_pos >= VGA_WIDTH
         ? (uint16_t)(cursor_pos - VGA_WIDTH) : 0u;
@@ -64,7 +64,7 @@ static void keep_cursor_in_bounds(void)
 void console_clear(void)
 {
     for (uint32_t i = 0; i < VGA_CELLS; ++i)
-        VGA_TEXT_BUFFER[i] = (uint16_t)' ' | ((uint16_t)VGA_COLOR << 8);
+        VGA_TEXT_BUFFER[i] = (uint16_t)' ' | ((uint16_t)vga_color << 8);
     cursor_pos = 0;
     update_cursor();
 }
@@ -83,19 +83,19 @@ static void console_putc(char c)
         if (cursor_pos > 0u) {
             --cursor_pos;
             VGA_TEXT_BUFFER[cursor_pos] =
-                (uint16_t)' ' | ((uint16_t)VGA_COLOR << 8);
+                (uint16_t)' ' | ((uint16_t)vga_color << 8);
         }
     } else if (c == '\t') {
         serial_putc('\t');
         do {
             VGA_TEXT_BUFFER[cursor_pos++] =
-                (uint16_t)' ' | ((uint16_t)VGA_COLOR << 8);
+                (uint16_t)' ' | ((uint16_t)vga_color << 8);
             keep_cursor_in_bounds();
         } while ((cursor_pos % TAB_WIDTH) != 0u);
     } else {
         serial_putc(c);
         VGA_TEXT_BUFFER[cursor_pos++] =
-            (uint16_t)(uint8_t)c | ((uint16_t)VGA_COLOR << 8);
+            (uint16_t)(uint8_t)c | ((uint16_t)vga_color << 8);
     }
 
     keep_cursor_in_bounds();
@@ -119,4 +119,16 @@ void console_write(const char *message)
         return;
     while (*message)
         console_putc(*message++);
+}
+
+uint8_t console_color(void) { return vga_color; }
+
+/* Switch text colour, repainting what is already on screen. */
+void console_set_color(uint8_t color)
+{
+    if (color == vga_color) return;
+    for (uint32_t i = 0; i < VGA_CELLS; ++i)
+        if ((VGA_TEXT_BUFFER[i] >> 8) == vga_color)
+            VGA_TEXT_BUFFER[i] = (uint16_t)((VGA_TEXT_BUFFER[i] & 0xFFu) | ((uint16_t)color << 8));
+    vga_color = color;
 }

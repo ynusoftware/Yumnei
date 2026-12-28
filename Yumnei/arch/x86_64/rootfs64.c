@@ -26,10 +26,18 @@ static int disk_write_block(void *context,uint32_t block,const void *buffer,size
     if(lba+2u>partition_lba+partition_sectors)return -1;
     return yn_ata64_write((uint32_t)lba,2u,buffer);
 }
+static char home[YN_EXT2_PATH_MAX]="/home/root";
+void yn_rootfs_set_home(const char *user){
+    if(!user||!*user||strlen(user)>31u)return;
+    strcpy(home,"/home/");strcat(home,user);
+}
+const char *yn_rootfs_home(void){return home;}
 static int normalize(const char *input,char *out,size_t cap){
     if(!input||!out||!cap)return -1;
     char joined[YN_EXT2_PATH_MAX];
-    if(input[0]=='/') { if(strlen(input)>=sizeof(joined))return -1;strcpy(joined,input); }
+    if(input[0]=='-'&&input[1]=='|'&&(!input[2]||input[2]=='/')) { /* -| is the home directory */
+        if(strlen(home)+strlen(input+2)>=sizeof(joined))return -1;strcpy(joined,home);strcat(joined,input+2);
+    } else if(input[0]=='/') { if(strlen(input)>=sizeof(joined))return -1;strcpy(joined,input); }
     else { size_t a=strlen(cwd),b=strlen(input);if(a+b+2>sizeof(joined))return -1;strcpy(joined,cwd);if(a>1)strcat(joined,"/");strcat(joined,input); }
     char *parts[64];size_t count=0;char *p=joined;
     while(*p){while(*p=='/')p++;if(!*p)break;char *start=p;while(*p&&*p!='/')p++;if(*p)*p++=0;
@@ -67,7 +75,15 @@ int yn_rootfs_write(const char *path,const void *buffer,size_t length){
     if(normalize(path,full,sizeof(full))!=0)return -1;
     struct yn_ext2_inode inode;
     uint32_t inode_number=0;
-    if(yn_ext2_lookup(&rootfs,full,&inode,&inode_number)!=0)return -1;
+    if(yn_ext2_lookup(&rootfs,full,&inode,&inode_number)!=0){
+        /* New file: create it inside its existing parent directory. */
+        char *slash=NULL;for(char *c=full;*c;c++)if(*c=='/')slash=c;
+        if(!slash||!slash[1])return -1;
+        const char *name=slash+1;*slash=0;
+        struct yn_ext2_inode parent;uint32_t parent_number=0;
+        if(yn_ext2_lookup(&rootfs,slash==full?"/":full,&parent,&parent_number)!=0||
+           yn_ext2_create_file(&rootfs,parent_number,name,&inode_number)!=0)return -1;
+    }
     return yn_ext2_write_file(&rootfs,inode_number,buffer,length);
 }
 struct list_ctx {yn_rootfs_visit_fn visit;void *context;};
@@ -87,4 +103,9 @@ int yn_rootfs_chdir(const char *path){
     char full[YN_EXT2_PATH_MAX];if(!mounted||normalize(path,full,sizeof(full))!=0)return -1;
     struct yn_ext2_inode inode;if(yn_ext2_lookup(&rootfs,full,&inode,NULL)!=0||(inode.mode&0xf000u)!=0x4000u)return -1;
     strcpy(cwd,full);return 0;
+}
+
+int yn_rootfs_exists(const char *path){
+    char full[YN_EXT2_PATH_MAX];struct yn_ext2_inode inode;
+    return mounted&&normalize(path,full,sizeof(full))==0&&yn_ext2_lookup(&rootfs,full,&inode,NULL)==0;
 }
