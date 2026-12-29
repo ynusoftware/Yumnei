@@ -89,8 +89,9 @@ static void yi_partition_line(unsigned index,unsigned y,int focused,
     else if(index==boot)yi_text(62,y,"BOOT",YI_GREEN);
 }
 static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_disk *disks,
-                      unsigned disk_count,unsigned selected,const struct yn_mbr_partition *parts,
-                      int table_ok,unsigned root,unsigned boot,unsigned confirm_action){
+                      unsigned disk_count,unsigned selected,int image_available,
+                      const struct yn_mbr_partition *parts,int table_ok,unsigned root,
+                      unsigned boot,unsigned confirm_action){
     yi_window(page==0?0u:page==1?1u:page==4?2u:3u);
     if(page==0){
         yi_center(8,"Welcome to Yumnei Setup",YI_TITLE);
@@ -112,7 +113,7 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
         yi_center(7,"Choose an installation method",YI_TITLE);
         yi_button(11,"Erase the whole disk and install",choice==0);
         yi_button(14,"Manage partitions and install",choice==1);
-        if(!image)yi_center(18,"Installer image missing; installation is unavailable.",YI_WARN);
+        if(!image_available)yi_center(18,"Installer image missing; installation is unavailable.",YI_WARN);
         else if(selected>=disk_count||disks[selected].channel||disks[selected].drive)
             yi_center(18,"Select the primary-master disk for Limine boot.",YI_WARN);
         else yi_center(18,"Partition mode can preserve other partitions.",YI_BODY);
@@ -184,7 +185,7 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
     int table_ok=0;
     yi_confirm_length=0;yi_confirm_input[0]=0;yi_success=0;
     yi_palette();
-    yi_screen(page,choice,disks,disk_count,selected,parts,table_ok,root,boot,confirm_action);
+    yi_screen(page,choice,disks,disk_count,selected,image!=NULL,parts,table_ok,root,boot,confirm_action);
     for(;;){
         int k=keyboard_poll_key();
         if(k<0){__asm__ volatile("pause");continue;}
@@ -223,12 +224,12 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                     }
                     yi_result(result,4);
                 }else if(confirm_action==0u){
-                    yi_screen(6,0,disks,disk_count,selected,parts,table_ok,root,boot,confirm_action);
+                    yi_screen(6,0,disks,disk_count,selected,image!=NULL,parts,table_ok,root,boot,confirm_action);
                     result=yn_mbr_install_image(disks[selected].channel,disks[selected].drive,image,image_size);
                     yi_result(result,2);
                 }else{
                     uint32_t root_start=parts[root].start,boot_start=parts[boot].start;
-                    yi_screen(6,0,disks,disk_count,selected,parts,table_ok,root,boot,confirm_action);
+                    yi_screen(6,0,disks,disk_count,selected,image!=NULL,parts,table_ok,root,boot,confirm_action);
                     result=yn_mbr_install_partition(disks[selected].channel,disks[selected].drive,image,image_size,root,boot);
                     if(result==YN_MBR_OK){
                         result=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
@@ -271,9 +272,17 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                         result=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
                                            &(uint64_t){0});
                         table_ok=result==YN_MBR_OK;
-                        if(table_ok)for(unsigned i=0;i<YN_MBR_PARTITIONS;i++)
-                            if(parts[i].start==start){if(choice==4u)root=i;else boot=i;part_choice=i;}
-                        else yi_result(result,4);
+                        if(table_ok){
+                            for(unsigned i=0;i<YN_MBR_PARTITIONS;i++){
+                                if(parts[i].start==start){
+                                    if(choice==4u)root=i;else boot=i;
+                                    part_choice=i;
+                                }
+                            }
+                        }else{
+                            yi_result(result,4);
+                            page=5;
+                        }
                     }else page=5;
                 }else if(choice==6u){
                     if(table_ok&&parts[part_choice].type){
@@ -288,7 +297,7 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                 }
             }
         }else continue;
-        yi_screen(page,choice,disks,disk_count,selected,parts,table_ok,root,boot,confirm_action);
+        yi_screen(page,choice,disks,disk_count,selected,image!=NULL,parts,table_ok,root,boot,confirm_action);
     }
 }
 #endif
