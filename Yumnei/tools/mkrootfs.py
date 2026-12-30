@@ -49,6 +49,55 @@ FILES = {
 }
 
 
+SOURCE = Path(__file__).resolve().parents[1]
+
+# Real files from this repository, so the installed system carries its own
+# documentation, headers and command source.
+COPIES = {
+    "ess/share/doc/yumnei/README.md": "../README.md",
+    "ess/share/doc/yumnei/layout.md": "docs/YUMNEI_OS_LAYOUT.md",
+    "ess/share/doc/yumnei/yex-format.md": "docs/YEX_FORMAT.md",
+    "ess/share/doc/yumnei/ypkg-format.md": "docs/YPKG_FORMAT.md",
+    "ess/include/lib.h": "user/lib.h",
+    "ess/include/yex.h": "kernel/user/yex.h",
+    "ess/lib/user.ld": "user/user.ld",
+    "ess/src/cmd.c": "user/cmd.c",
+    "ess/src/wrtf64.h": "user/wrtf64.h",
+}
+
+MANUALS = {
+    "ls": ("ls [path]", "List a directory. /sys is refused."),
+    "cat": ("cat <file>", "Print a text file."),
+    "lsf": ("lsf <file>", "Print a file with line numbers."),
+    "pwd": ("pwd", "Print the current directory."),
+    "echo": ("echo <text>...", "Print text. A leading -| expands to your home."),
+    "dircrt": ("dircrt <dir>...", "Create directories. Parents must exist."),
+    "wp": ("wp [-n] [-f] <path>", "Remove. -n skips the prompt, -f removes recursively."),
+    "wrtf": ("wrtf <file>", "Edit or create a text file."),
+    "fetin": ("fetin <http-url> [file]", "Download over HTTP. HTTPS is not supported."),
+    "yex": ("yex [run|verify|info] <file>", "Run or check a YEX program."),
+    "ypt": ("ypt [status|db|help]", "Inspect package manager state."),
+    "status": ("status", "Show memory map, disk and network status."),
+}
+
+GUIDES = {
+    "boot": "krnl.elf is the kernel copied in by the disk builder.\nThe BIOS boot files live on the separate FAT16 partition.",
+    "dev": "Devices handled by the kernel:\n  console  read a key / write to the screen\n  null     discards writes, reads empty\n  zero     reads zero bytes",
+    "proc": "No process filesystem is mounted yet.\nUse the status command for memory, disk and network information.",
+    "sys": "No kernel object filesystem is mounted yet.\nls refuses /sys; cat /sys/README still works.\nUse the status command for hardware information.",
+    "tmp": "Scratch space. It is NOT cleared at boot; remove files with wp.",
+    "var": "Changing system data: package database, cache, logs.",
+    "var/log": "No logging service exists yet, so nothing is written here.",
+    "var/run": "Reserved for runtime state. No services write here yet.",
+    "var/cache/ypt/packages": "Reserved for downloaded .ypkg files.",
+    "ess/bin": "Put your own secondary commands here.",
+}
+for name, text in GUIDES.items():
+    FILES[f"{name}/README"] = f"/{name}\n\n{text}\n"
+for name, (usage, text) in MANUALS.items():
+    FILES[f"ess/share/man/{name}.txt"] = f"NAME\n  {name}\n\nUSAGE\n  {usage}\n\nDESCRIPTION\n  {text}\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Create a Yumnei root filesystem staging tree")
     parser.add_argument("destination", type=Path)
@@ -66,6 +115,10 @@ def main() -> None:
         if path.exists() and not args.force:
             parser.error(f"refusing to overwrite existing file: {path}")
         path.write_text(content, encoding="utf-8")
+    for target, source in COPIES.items():
+        path = root / target
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((SOURCE / source).read_bytes())
     db_path = root / "var/lib/ypt/installed.json"
     if not db_path.exists():
         db = {"format": "yumnei-ypt-db", "version": 1, "packages": {}}

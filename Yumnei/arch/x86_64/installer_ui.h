@@ -7,15 +7,16 @@
 
 #define YI_BODY 0x7fu
 #define YI_TITLE 0x2fu
-#define YI_WARN 0x1fu
-#define YI_BUTTON 0x17u
+#define YI_WARN 0x4fu
+#define YI_BUTTON 0x1fu
 #define YI_FOCUS 0x2fu
 #define YI_GREEN 0x3fu
 
 static inline void yi_out(uint16_t port,uint8_t value){__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 static void yi_palette(void){
-    static const uint8_t colors[][4]={{0,0,0,0},{1,0,36,53},{2,0,20,50},{3,7,50,0},
-                                      {7,35,35,35},{15,63,63,63}};
+    /* Purple theme: {DAC index, red, green, blue}, 6 bits per channel. */
+    static const uint8_t colors[][4]={{0,0,0,0},{1,20,12,32},{2,38,16,55},{3,6,36,16},
+                                      {4,45,8,12},{7,8,4,14},{15,63,63,63}};
     for(unsigned i=0;i<sizeof(colors)/sizeof(colors[0]);i++){
         yi_out(0x3c8,colors[i][0]);
         for(unsigned j=1;j<4;j++)yi_out(0x3c9,colors[i][j]);
