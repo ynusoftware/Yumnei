@@ -35,7 +35,7 @@ static void net_pci_write(uint32_t address,uint32_t value)
     __asm__ volatile("outl %0,%1"::"a"(value),"Nd"((uint16_t)0xcfc));
 }
 static uint64_t net_tsc(void){uint32_t a,d;__asm__ volatile("rdtsc":"=a"(a),"=d"(d));return ((uint64_t)d<<32)|a;}
-static uint64_t net_ms(void){return net_tsc()/net_ticks_per_ms;}
+static uint64_t net_ms(void){return net_ticks_per_ms?net_tsc()/net_ticks_per_ms:net_tsc()/1000000ull;}
 static void net_calibrate(void)
 {
     net_outb(0x61,(uint8_t)((net_inb(0x61)&~2u)|1u));

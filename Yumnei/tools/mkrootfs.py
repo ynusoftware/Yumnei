@@ -8,19 +8,20 @@ from pathlib import Path
 
 DIRECTORIES = (
     "boot/grub", "dev", "etc/ypt/repos.d", "etc/yumnei", "exf",
-    "home/root", "proc", "sys", "tmp", "var/cache/ypt/packages",
+    "home/root", "mnt", "proc", "sys", "tmp", "var/cache/ypt/packages",
     "var/lib/ypt", "var/log", "var/run", "ess/bin", "ess/include",
     "ess/lib", "ess/share", "ess/share/man", "ess/src",
 )
 
 FILES = {
     "etc/os-release": (
-        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.1"\nID=yumnei\n'
-        'VERSION_ID=2.1\nDISTRIBUTOR="YNU Systems"\n'
+        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.1.5"\nID=yumnei\n'
+        'VERSION_ID=2.1.5\nDISTRIBUTOR="YNU Systems"\n'
     ),
     "etc/hostname": "yumnei\n",
+    "etc/raexers": "root\n",
     "etc/passwd": "root:x:0:0:Root:/home/root:/exf/sh\n",
-    "etc/motd": "Yumnei V2.1\nDistributed by YNU Systems\n",
+    "etc/motd": "Yumnei V2.1.5\nDistributed by YNU Systems\n",
     "etc/yumnei/system.conf": (
         "# Yumnei system configuration\n"
         "EXECUTABLE_DIRECTORY=/exf\nUSERLAND_DIRECTORY=/ess\n"
@@ -73,16 +74,27 @@ MANUALS = {
     "echo": ("echo <text>...", "Print text. A leading -| expands to your home."),
     "dircrt": ("dircrt <dir>...", "Create directories. Parents must exist."),
     "wp": ("wp [-n] [-f] <path>", "Remove. -n skips the prompt, -f removes recursively."),
+    "cfl": ("cfl <source> <destination> | cfl <source>... <directory>",
+            "Copy a file like cp. A directory destination keeps the source name; multiple sources require a directory. Directories are not copied recursively."),
+    "chkif": ("chkif <name>",
+              "Check whether /exf/<name>.yex exists; prints its path or 'no <name>.yex in /exf'. ckif is an alias."),
     "wrtf": ("wrtf <file>", "Edit or create a text file."),
     "fetin": ("fetin <http-url> [file]", "Download over HTTP. HTTPS is not supported."),
     "yex": ("yex [run|verify|info] <file>", "Run or check a YEX program."),
     "ypt": ("ypt [status|db|help]", "Inspect package manager state."),
     "status": ("status", "Show memory map, disk and network status."),
+    "swusr": ("swusr [user]", "Switch user; default root. Asks for a password if one is registered."),
+    "regpw": ("regpw [user]", "Register a password in /etc/userpw. Only root can set another user's."),
+    "raex": ("raex [-n] [-k] [-u user] <command> | -s | -i | -v | -l",
+             "Run as root or another user. Users must be listed in /etc/raexers."),
+    "shd": ("raex shd [-rs]", "Shut down, or restart with -rs."),
+    "mntu": ("raex mntu <cd0|usb0> <dir> | -u", "Mount a CD or USB drive read-only, or unmount."),
+    "upd": ("raex upd <dir>", "Update system files from mounted media."),
 }
 
 GUIDES = {
     "boot": "krnl.elf is the kernel copied in by the disk builder.\nThe BIOS boot files live on the separate FAT16 partition.",
-    "dev": "Devices handled by the kernel:\n  console  read a key / write to the screen\n  null     discards writes, reads empty\n  zero     reads zero bytes",
+    "dev": "Devices handled by the kernel:\n  console  read a key / write to the screen\n  null     discards writes, reads empty\n  zero     reads zero bytes\n  cd0      ATAPI CD/DVD drive (mount with: raex mntu cd0 /mnt)\n  usb0     USB mass-storage drive (mount with: raex mntu usb0 /mnt)",
     "proc": "No process filesystem is mounted yet.\nUse the status command for memory, disk and network information.",
     "sys": "No kernel object filesystem is mounted yet.\nls refuses /sys; cat /sys/README still works.\nUse the status command for hardware information.",
     "tmp": "Scratch space. It is NOT cleared at boot; remove files with wp.",

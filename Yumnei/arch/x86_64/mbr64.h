@@ -136,6 +136,9 @@ static inline int yn_mbr_create_partition(uint8_t channel,uint8_t drive,
     if (free_index==YN_MBR_PARTITIONS) return YN_MBR_ERR_PARTITION;
     uint8_t *entry=yn_mbr_sector0+446u+free_index*16u;
     for (unsigned i=0;i<16u;i++) entry[i]=0;
+    /* Match the whole-disk image layout (create_boot_disk.py): the ext2
+       root is the bootable entry, the FAT16 boot volume is not. */
+    entry[0]=type==YN_MBR_PARTITION_TYPE?0x80u:0u;
     entry[1]=0xfeu; entry[2]=0xffu; entry[3]=0xffu;
     entry[4]=type;
     entry[5]=0xfeu; entry[6]=0xffu; entry[7]=0xffu;
@@ -180,10 +183,17 @@ static inline int yn_mbr_create_boot_partition(uint8_t channel,uint8_t drive,
     struct yn_mbr_partition partitions[YN_MBR_PARTITIONS];
     int result=yn_mbr_load(channel,drive,partitions,&total);
     if (result!=YN_MBR_OK) return result;
-    if (total<YN_MBR_BOOT_SECTORS || total-YN_MBR_BOOT_SECTORS>0xffffffffull)
+    if (total<YN_MBR_BOOT_SECTORS+YN_MBR_PARTITION_START ||
+        total-YN_MBR_BOOT_SECTORS>0xffffffffull)
         return YN_MBR_ERR_CAPACITY;
-    uint32_t start=(uint32_t)(total-YN_MBR_BOOT_SECTORS);
-    result=yn_mbr_create_partition(channel,drive,YN_MBR_FAT16_TYPE,start,YN_MBR_BOOT_SECTORS);
+    /* Align the start down to a 1 MiB boundary like every other partition
+       this installer creates; size runs to the end of the disk. */
+    uint64_t aligned=(total-YN_MBR_BOOT_SECTORS)&~2047ull;
+    if (aligned<YN_MBR_PARTITION_START || aligned>0xffffffffull)
+        return YN_MBR_ERR_CAPACITY;
+    uint32_t start=(uint32_t)aligned;
+    result=yn_mbr_create_partition(channel,drive,YN_MBR_FAT16_TYPE,start,
+                                   (uint32_t)(total-aligned));
     if (result==YN_MBR_OK) *created_start=start;
     return result;
 }
@@ -194,16 +204,18 @@ static uint8_t yn_install_readback[YN_INSTALL_CHUNK_BYTES] __attribute__((aligne
 static uint8_t yn_install_sector[512] __attribute__((aligned(2)));
 /* Status line and progress bar inside the installer window. */
 static void yn_mbr_progress(const char *message,uint32_t done,uint32_t total) {
+    /* Blue/cyan theme attributes (see installer_ui.h palette):
+       0x51 dark blue on light panel, 0x53 bright cyan blocks, 0x56 mid blue. */
     volatile uint16_t *vga=(volatile uint16_t *)0xb8000;
-    for(unsigned x=10;x<70u;x++)vga[11u*80u+x]=vga[13u*80u+x]=vga[14u*80u+x]=(uint16_t)' '|(0x7fu<<8);
+    for(unsigned x=10;x<70u;x++)vga[11u*80u+x]=vga[13u*80u+x]=vga[14u*80u+x]=(uint16_t)' '|(0x51u<<8);
     unsigned length=0;while(message[length]&&length<60u)length++;
-    for(unsigned i=0;i<length;i++)vga[11u*80u+(80u-length)/2u+i]=(uint16_t)(uint8_t)message[i]|(0x7fu<<8);
+    for(unsigned i=0;i<length;i++)vga[11u*80u+(80u-length)/2u+i]=(uint16_t)(uint8_t)message[i]|(0x51u<<8);
     if(!total)return;
     uint32_t percent=(uint32_t)(((uint64_t)done*100u)/total);
     for(unsigned i=0;i<50u;i++)
-        vga[13u*80u+15u+i]=(uint16_t)(i<percent/2u?0xdbu:0xb0u)|((i<percent/2u?0x3fu:0x1fu)<<8);
+        vga[13u*80u+15u+i]=(uint16_t)(i<percent/2u?0xdbu:0xb0u)|((i<percent/2u?0x53u:0x56u)<<8);
     char text[4]={percent>=100u?'1':' ',percent>=10u?(char)('0'+(percent/10u)%10u):' ',(char)('0'+percent%10u),'%'};
-    for(unsigned i=0;i<4u;i++)vga[14u*80u+38u+i]=(uint16_t)(uint8_t)text[i]|(0x2fu<<8);
+    for(unsigned i=0;i<4u;i++)vga[14u*80u+38u+i]=(uint16_t)(uint8_t)text[i]|(0x51u<<8);
 }
 
 
@@ -269,7 +281,9 @@ static inline int yn_mbr_install_image(uint8_t channel,uint8_t drive,
 
 static inline int yn_install_copy(const uint8_t *image,
                                   uint32_t source_lba,uint32_t target_lba,uint32_t count,
-                                  int patch_hidden_sector) {
+                                  int patch_hidden_sector,
+                                  const char *message,uint32_t progress_total) {
+    uint32_t progress_done=0;
     if (patch_hidden_sector) {
         for (unsigned i=0;i<512u;i++) yn_install_sector[i]=image[(size_t)source_lba*512u+i];
         yn_mbr_put32(yn_install_sector+28u,target_lba);
@@ -277,7 +291,8 @@ static inline int yn_install_copy(const uint8_t *image,
         if (yn_ata64_read(target_lba,1,yn_mbr_verify)!=0) return YN_MBR_ERR_VERIFY;
         for (unsigned i=0;i<512u;i++)
             if (yn_mbr_verify[i]!=yn_install_sector[i]) return YN_MBR_ERR_VERIFY;
-        source_lba++;target_lba++;count--;
+        source_lba++;target_lba++;count--;progress_done++;
+        yn_mbr_progress(message,progress_done,progress_total);
     }
     while (count) {
         uint32_t batch=count>YN_INSTALL_CHUNK_SECTORS?YN_INSTALL_CHUNK_SECTORS:count;
@@ -286,7 +301,8 @@ static inline int yn_install_copy(const uint8_t *image,
         if (yn_ata64_read(target_lba,batch,yn_install_readback)!=0) return YN_MBR_ERR_VERIFY;
         for (uint32_t i=0;i<batch*512u;i++)
             if (yn_install_readback[i]!=source[i]) return YN_MBR_ERR_VERIFY;
-        source_lba+=batch;target_lba+=batch;count-=batch;
+        source_lba+=batch;target_lba+=batch;count-=batch;progress_done+=batch;
+        yn_mbr_progress(message,progress_done,progress_total);
     }
     return YN_MBR_OK;
 }
@@ -343,16 +359,19 @@ static inline int yn_mbr_install_partition(uint8_t channel,uint8_t drive,
             return YN_MBR_ERR_PARTITION;
 
     if (yn_ata64_init_device(channel,drive)!=0) return YN_MBR_ERR_DEVICE;
-    yn_mbr_progress("Installing Limine boot stages...",0,2048u);
-    result=yn_install_copy(image,1u,1u,YN_MBR_PARTITION_START-1u,0);
+    yn_mbr_progress("Installing Limine boot stages...",0,YN_MBR_PARTITION_START-1u);
+    result=yn_install_copy(image,1u,1u,YN_MBR_PARTITION_START-1u,0,
+                           "Installing Limine boot stages...",YN_MBR_PARTITION_START-1u);
     if (result!=YN_MBR_OK) return result;
     yn_mbr_progress("Formatting and installing ext2...",0,source_parts[source_root].sectors);
     result=yn_install_copy(image,source_parts[source_root].start,
-                           partitions[root_index].start,source_parts[source_root].sectors,0);
+                           partitions[root_index].start,source_parts[source_root].sectors,0,
+                           "Formatting and installing ext2...",source_parts[source_root].sectors);
     if (result!=YN_MBR_OK) return result;
     yn_mbr_progress("Installing FAT16 boot files...",0,source_parts[source_boot].sectors);
     result=yn_install_copy(image,source_parts[source_boot].start,
-                           partitions[boot_index].start,source_parts[source_boot].sectors,1);
+                           partitions[boot_index].start,source_parts[source_boot].sectors,1,
+                           "Installing FAT16 boot files...",source_parts[source_boot].sectors);
     if (result!=YN_MBR_OK) return result;
 
     /* Make the chosen installed ext2 volume the first Linux MBR entry because

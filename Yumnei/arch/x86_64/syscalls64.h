@@ -33,9 +33,7 @@ static int list_collect(void *context, const char *name, uint32_t size)
 int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
 {
     char path[256];
-#ifdef YUMNEI_INSTALLER
     char second_path[256];
-#endif
     switch (number) {
     case 2: /* arguments: NUL-separated strings, returns argc */
         if (exec_args_size > b || !yn_user_range(a, exec_args_size)) return -1;
@@ -43,15 +41,19 @@ int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
         return exec_argc;
     case 3: { /* read whole file */
         size_t size = 0;
-        if (user_string(a, path, sizeof(path)) || !yn_user_range(b, c) ||
+        if (user_string(a, path, sizeof(path)) || !may_access(path, 0) || !yn_user_range(b, c) ||
             yn_rootfs_read(path, (void *)(uintptr_t)b, (size_t)c, &size)) return -1;
         return (int64_t)size;
     }
     case 4: /* replace or create a file */
-        if (user_string(a, path, sizeof(path)) || !yn_user_range(b, c)) return -1;
+        if (user_string(a, path, sizeof(path)) || !may_access(path, 1) || !yn_user_range(b, c)) return -1;
         return yn_rootfs_write(path, (const void *)(uintptr_t)b, (size_t)c);
     case 5: { /* list a directory as text */
-        if (user_string(a, path, sizeof(path)) || !yn_user_range(b, c)) return -1;
+        if (user_string(a, path, sizeof(path)) || !may_access(path, 0) || !yn_user_range(b, c)) return -1;
+        {
+            char full[YN_EXT2_PATH_MAX];
+            if (yn_rootfs_normalize(path, full, sizeof(full)) || (!is_root() && inside(full, "/sys"))) return -1;
+        }
         struct list_buffer list = {(char *)(uintptr_t)b, 0, (size_t)c};
         if (yn_rootfs_list(path, list_collect, &list) != 0) return -1;
         return (int64_t)list.used;
@@ -82,23 +84,23 @@ int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
         return user_string(a, exec_next, sizeof(exec_next));
     case 12: return console_color();
     case 13: device_status(); return 0;
-    case 14: return user_string(a, path, sizeof(path)) ? -1 : yn_rootfs_mkdir(path);
+    case 14: return user_string(a, path, sizeof(path)) || !may_access(path, 2) ? -1 : yn_rootfs_mkdir(path);
     case 15:
-        if (b > 1u || user_string(a, path, sizeof(path))) return -1;
+        if (b > 1u || user_string(a, path, sizeof(path)) || !may_access(path, 2)) return -1;
         return yn_rootfs_remove(path, (int)b);
-#ifdef YUMNEI_INSTALLER
-    case 16:
-        if (user_string(a, path, sizeof(path)) ||
+    case 16: /* mount removable media (cd0/usb0); empty device unmounts */
+        if (!is_root() || user_string(a, path, sizeof(path)) ||
             user_string(b, second_path, sizeof(second_path))) return -1;
-        return yn_rootfs_mount_iso(path, second_path);
+        if (!path[0]) return yn_rootfs_unmount_media();
+        return yn_rootfs_mount_media(path, second_path);
     case 17:
-        if (user_string(a, path, sizeof(path))) return -1;
-        return yn_rootfs_update_from_iso(path);
-#endif
+        if (!is_root() || user_string(a, path, sizeof(path))) return -1;
+        return yn_rootfs_update_from_media(path);
     case 18: {
         char url[512];
         if (user_string(a, url, sizeof(url)) || user_string(b, path, sizeof(path)))
             return -3;
+        if (!may_access(path, 1)) return -7;
         return net_download(url, path);
     }
     default: return -1;
@@ -161,7 +163,7 @@ static char *append_number(char *to, uint64_t v)
 static void write_sys_files(void)
 {
     static char text[256];
-    sys_file("/sys/version", "Yumnei 2.1 x86_64\n");
+    sys_file("/sys/version", "Yumnei 2.1.5 x86_64\n");
 
     uint32_t words[13] = {0}, max, b, c, d;
     __asm__ volatile("cpuid" : "=a"(max), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u));

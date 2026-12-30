@@ -33,9 +33,74 @@ int memcmp(const void *a, const void *b, size_t n)
 
 static char arg_text[512];
 static char *argv[81];
-#if defined(CMD_cat) || defined(CMD_lsf) || defined(CMD_ypt) || defined(CMD_yex)
+#if defined(CMD_cat) || defined(CMD_lsf) || defined(CMD_ypt) || defined(CMD_yex) || defined(CMD_cfl)
 static char file[300000];
 static long load(const char *path) { return sys(SYS_READ, (long)path, (long)file, sizeof(file)); }
+#endif
+
+#ifdef CMD_cfl
+/* cfl is Yumnei's cp: cfl <source> <dest>, or cfl <source>... <dir>.
+   Directories are not copied recursively (like cp without -r). */
+static char cfl_dest[256];
+static char cfl_list[2048];
+static const char *cfl_base(const char *p)
+{
+    const char *b = p;
+    for (const char *q = p; *q; ++q) if (*q == '/') b = q + 1;
+    return b;
+}
+static int cfl_is_dir(const char *p)
+{
+    return sys(SYS_LIST, (long)p, (long)cfl_list, sizeof(cfl_list)) >= 0;
+}
+static int cfl_copy(const char *src, const char *dst)
+{
+    if (cfl_is_dir(src)) {
+        print("cfl: -r not supported; omitting directory "); print(src); print("\n");
+        return 1;
+    }
+    long n = load(src);
+    if (n < 0) { print("cfl: cannot read "); print(src); print("\n"); return 1; }
+    const char *target = dst;
+    if (cfl_is_dir(dst) || dst[strlen(dst) - 1] == '/') {
+        const char *base = cfl_base(src);
+        size_t dl = strlen(dst), bl = strlen(base), at = 0;
+        if (dl + 1u + bl + 1u > sizeof(cfl_dest)) {
+            print("cfl: destination path too long\n"); return 1;
+        }
+        memcpy(cfl_dest, dst, dl);
+        at = dl;
+        if (at && cfl_dest[at - 1] != '/') cfl_dest[at++] = '/';
+        memcpy(cfl_dest + at, base, bl + 1u);
+        target = cfl_dest;
+    }
+    if (sys(SYS_SAVE, (long)target, (long)file, n) != 0) {
+        print("cfl: cannot create "); print(target); print("\n"); return 1;
+    }
+    return 0;
+}
+static int cfl_command(int argc, char **argv)
+{
+    if (argc < 3) {
+        print("Usage: cfl <source> <destination>\n"
+              "       cfl <source>... <directory>\n");
+        return 1;
+    }
+    int failed = 0;
+    if (argc == 3) {
+        failed = cfl_copy(argv[1], argv[2]);
+    } else {
+        const char *dir = argv[argc - 1];
+        if (!cfl_is_dir(dir)) {
+            print("cfl: target "); print(dir);
+            print(" is not a directory (multiple sources need one)\n");
+            return 1;
+        }
+        for (int i = 1; i < argc - 1; ++i)
+            if (cfl_copy(argv[i], dir)) failed = 1;
+    }
+    return failed;
+}
 #endif
 #if defined(CMD_echo) || defined(CMD_whoami)
 static const char *info(int what)
@@ -53,11 +118,6 @@ static int command(int argc)
     static char names[32768];
     if (argc > 2) { print("Usage: ls [path]\n"); return 1; }
     const char *path = argc == 2 ? argv[1] : ".";
-    if (path[0] == '/' && path[1] == 's' && path[2] == 'y' && path[3] == 's' &&
-        (!path[4] || path[4] == '/')) {
-        print("ls: not using raex to access /sys\n");
-        return 1;
-    }
     long n = sys(SYS_LIST, (long)path, (long)names, sizeof(names));
     if (n < 0) { print("ls: cannot read directory\n"); return 1; }
     write_bytes(names, (size_t)n);
@@ -96,7 +156,7 @@ static int command(int argc)
 #elif defined(CMD_whoami)
     print(info(0)); print("\n");
 #elif defined(CMD_uname)
-    print("Yumnei 2.1 x86_64\n");
+    print("Yumnei 2.1.5 x86_64\n");
 #elif defined(CMD_clear)
     sys(SYS_CLEAR, 0, 0, 0);
 #elif defined(CMD_status)
@@ -136,20 +196,56 @@ static int command(int argc)
         return 1;
     }
     return 0;
-#elif defined(YUMNEI_INSTALLER) && defined(CMD_mntu)
-    if (argc != 3) { print("Usage: mntu <iso-file> <mountpoint>\n"); return 1; }
-    if (sys(SYS_MOUNTISO, (long)argv[1], (long)argv[2], 0) != 0) {
-        print("mntu: cannot mount ISO9660 update media read-only\n");
-        return 1;
+#elif defined(CMD_mntu)
+    if (argc == 2 && streq(argv[1], "-u")) {
+        if (sys(SYS_MOUNT, (long)"", (long)"", 0) != 0) { print("mntu: nothing mounted, or permission denied\n"); return 1; }
+        return 0;
     }
-    print("mntu: mounted ISO update media at "); print(argv[2]); print("\n");
-#elif defined(YUMNEI_INSTALLER) && defined(CMD_upd)
-    if (argc != 2) { print("Usage: upd <mountpoint>\n"); return 1; }
+    if (argc != 3) { print("Usage: raex mntu <cd0|usb0> <directory>\n       raex mntu -u\n"); return 1; }
+    long result = sys(SYS_MOUNT, (long)argv[1], (long)argv[2], 0);
+    if (result == -2) print("mntu: no drive or disc found\n");
+    else if (result == -3) print("mntu: no ISO9660, FAT12/16/32 filesystem on the media\n");
+    else if (result == -4) print("mntu: the mount point must be an existing directory\n");
+    else if (result == -5) print("mntu: something is already mounted (raex mntu -u)\n");
+    else if (result) print("mntu: failed (root only; devices are cd0 and usb0)\n");
+    else { print("Mounted "); print(argv[1]); print(" read-only on "); print(argv[2]); print("\n"); }
+    return result != 0;
+#elif defined(CMD_upd)
+    if (argc != 2) { print("Usage: raex upd <mountpoint>\n"); return 1; }
     if (sys(SYS_UPDATE, (long)argv[1], 0, 0) != 0) {
-        print("upd: system update failed; /home was not replaced\n");
+        print("upd: update failed (root only; media needs exf, ess, etc or var)\n");
         return 1;
     }
-    print("upd: system update complete; /home was preserved\n");
+    print("upd: system update complete; /home and accounts were preserved\n");
+#elif defined(CMD_cfl)
+    return cfl_command(argc, argv);
+#elif defined(CMD_chkif) || defined(CMD_ckif)
+    /* chkif <name>: report whether /exf/<name>.yex exists.
+       Prints the full path on success, "no <name>.yex in /exf" otherwise.
+       ckif is a short alias with identical behaviour. */
+    if (argc != 2) { print("Usage: chkif <command-name>\n"); return 1; }
+    static char chk_path[256];
+    {
+        const char *name = argv[1];
+        size_t nl = strlen(name), at = 0;
+        int has_ext = nl > 4u && streq(name + nl - 4u, ".yex");
+        const char *prefix = "/exf/";
+        while (*prefix && at < sizeof(chk_path) - 6u) chk_path[at++] = *prefix++;
+        for (size_t i = 0; i < nl && at < sizeof(chk_path) - 6u; ++i) chk_path[at++] = name[i];
+        if (!has_ext) {
+            const char *ext = ".yex";
+            while (*ext && at < sizeof(chk_path) - 1u) chk_path[at++] = *ext++;
+        }
+        chk_path[at] = 0;
+    }
+    if (sys(SYS_EXISTS, (long)chk_path, 0, 0)) {
+        print(chk_path); print("\n");
+        return 0;
+    }
+    print("no ");
+    print(chk_path + 5); /* skip "/exf/" */
+    print(" in /exf\n");
+    return 1;
 #elif defined(CMD_wrtf)
     if (argc != 2) { print("Usage: wrtf <file>\n"); return 1; }
     shell_wrtf(argv[1]);
@@ -178,8 +274,7 @@ static int command(int argc)
     print("\n");
     return 1;
 #elif defined(CMD_raex)
-    print("raex: denied: kernel credential and privilege service is unavailable.\n"
-          "No command was executed and no privileges were changed.\n");
+    print("raex: this is a shell built-in (run: raex <command>)\n");
     return 1;
 #elif defined(CMD_ypt)
     if (argc == 1 || (argc == 2 && streq(argv[1], "help"))) {
@@ -206,23 +301,27 @@ static int command(int argc)
           "  pwd                   print current directory\n"
           "  dircrt <dir>...       make directories\n"
           "  wp [-n] [-f] <path>   remove a file or directory\n"
+          "  cfl <src> <dst>       copy a file (like cp); cfl <src>... <dir>\n"
+          "  chkif <name>          check for /exf/<name>.yex (ckif alias)\n"
           "  fetin <url> [file]    download an HTTP file\n"
-#ifdef YUMNEI_INSTALLER
-          "  mntu <iso> <dir>      mount ISO update media (installer only)\n"
-          "  upd <dir>             update system files while preserving /home\n"
-#endif
+          "  raex mntu <cd0|usb0> <dir>  mount a CD or USB drive read-only\n"
+          "  raex mntu -u          unmount it\n"
+          "  raex upd <dir>        update system files from mounted media\n"
+          "  swusr [user]          switch user (default root)\n"
+          "  regpw [user]          register or change a password\n"
+          "  raex <command>        run as root; raex alone shows options\n"
+          "  raex shd [-rs]        shut down, or restart with -rs\n"
           "  cat <file>            print a text file\n"
           "  wrtf <file>           edit or create a text file\n"
           "  yex [run|verify|info] <file>  manage native YEX programs\n"
           "  ypt [status|db|help]  inspect package manager state\n"
-          "  raex <command>        privileged command frontend (fails closed)\n"
           "  ./<program>           execute a local YEX program\n"
           "  whoami, uname         show session and system identity\n"
           "  status                show memory map, disk, and network status\n"
           "  echo                  print text\n"
           "  clear                 clear the screen\n"
           "  help                  show this help\n"
-          "  exit                  keep the system shell running (built-in)\n");
+          "  exit                  leave a raex -s shell (built-in)\n");
 #elif defined(CMD_yex)
     const char *operation = "run", *path = argc > 1 ? argv[1] : "";
     if (argc == 3 && (streq(argv[1], "run") || streq(argv[1], "verify") || streq(argv[1], "info"))) {

@@ -1,9 +1,9 @@
 #include "rootfs64.h"
 #include "ata64.h"
+#include "media64.h"
 #include "../../kernel/fs/ext2.h"
-#ifdef YUMNEI_INSTALLER
 #include "../../kernel/fs/iso9660.h"
-#endif
+#include "../../kernel/fs/fat.h"
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include <stddef.h>
@@ -16,12 +16,15 @@ static struct yn_ext2 rootfs;
 static uint32_t partition_lba,partition_sectors;
 static int mounted;
 static char cwd[YN_EXT2_PATH_MAX]="/home/root";
-#ifdef YUMNEI_INSTALLER
-static struct yn_iso9660 installer_iso;
-static char installer_iso_mount[YN_EXT2_PATH_MAX];
-static struct yn_ext2_inode installer_iso_source;
-static int installer_iso_mounted;
-#endif
+/* Read-only removable media mounted by mntu (CD via ATAPI, USB via xHCI). */
+enum { MEDIA_NONE = 0, MEDIA_ISO = 1, MEDIA_FAT = 2 };
+static struct yn_iso9660 media_iso;
+static struct yn_fat media_fat;
+static char media_mount[YN_EXT2_PATH_MAX];
+static int media_mounted;
+static int media_kind;
+static yn_media_read_fn media_reader;
+static void *media_context;
 
 static int disk_read_block(void *context,uint32_t block,void *buffer,size_t length){
     (void)context;
@@ -66,11 +69,12 @@ static int normalize(const char *input,char *out,size_t cap){
     for(size_t i=0;i<count;i++){size_t n=strlen(parts[i]);if(used+n+(i+1<count?1:0)>=cap)return -1;memcpy(out+used,parts[i],n);used+=n;if(i+1<count)out[used++]='/';}
     out[used]=0;return 0;
 }
+int yn_rootfs_normalize(const char *path,char *out,size_t capacity){
+    return normalize(path,out,capacity);
+}
 int yn_rootfs_init(void){
     mounted=0;
-#ifdef YUMNEI_INSTALLER
-    installer_iso_mounted=0;
-#endif
+    media_mounted=0;media_kind=MEDIA_NONE;
     if(yn_ata64_init()!=0)return -1;
     uint8_t mbr[SECTOR_SIZE];if(yn_ata64_read(0,1,mbr)!=0||mbr[510]!=0x55||mbr[511]!=0xaa)return -1;
     int found=0;
@@ -82,19 +86,11 @@ int yn_rootfs_init(void){
     if(yn_ext2_lookup(&rootfs,"/",&root,NULL)!=0)return -1;
     mounted=1;return 0;
 }
-#ifdef YUMNEI_INSTALLER
-static int installer_iso_source_read(void *context, uint32_t offset, void *buffer, size_t length)
+static int media_relative(const char *full, char *relative, size_t capacity)
 {
-    const struct yn_ext2_inode *source = context;
-    if (!source || offset > source->size ||
-        length > (size_t)(source->size - offset)) return -1;
-    return yn_ext2_read_file(&rootfs, source, offset, buffer, length);
-}
-static int installer_iso_relative(const char *full, char *relative, size_t capacity)
-{
-    if (!installer_iso_mounted) return 0;
-    size_t prefix = strlen(installer_iso_mount);
-    if (strncmp(full, installer_iso_mount, prefix) != 0) return 0;
+    if (!media_mounted) return 0;
+    size_t prefix = strlen(media_mount);
+    if (strncmp(full, media_mount, prefix) != 0) return 0;
     if (full[prefix] && full[prefix] != '/') return 0;
     const char *p = full + prefix;
     if (*p == '/') ++p;
@@ -102,121 +98,173 @@ static int installer_iso_relative(const char *full, char *relative, size_t capac
     memcpy(relative, p, strlen(p) + 1u);
     return 1;
 }
-int yn_rootfs_mount_iso(const char *iso_path, const char *mountpoint)
+static int media_is_dir(const char *relative)
 {
-    char iso_full[YN_EXT2_PATH_MAX], mount_full[YN_EXT2_PATH_MAX];
-    if (!mounted || installer_iso_mounted ||
-        normalize(iso_path, iso_full, sizeof(iso_full)) != 0 ||
-        normalize(mountpoint, mount_full, sizeof(mount_full)) != 0 ||
-        !strcmp(mount_full, "/") ||
-        (mount_full[0] == '/' && mount_full[1] == 'e' &&
-         mount_full[2] == 'x' && mount_full[3] == 'f' &&
-         (!mount_full[4] || mount_full[4] == '/')) ||
-        (mount_full[0] == '/' && mount_full[1] == 'h' &&
-         mount_full[2] == 'o' && mount_full[3] == 'm' &&
-         mount_full[4] == 'e' && (!mount_full[5] || mount_full[5] == '/')))
-        return -1;
-    struct yn_ext2_inode mount_inode;
-    if (yn_ext2_lookup(&rootfs, mount_full, &mount_inode, NULL) != 0 ||
-        (mount_inode.mode & 0xf000u) != 0x4000u) return -1;
-    if (yn_ext2_lookup(&rootfs, iso_full, &installer_iso_source, NULL) != 0 ||
-        (installer_iso_source.mode & 0xf000u) != 0x8000u) return -1;
-    if (yn_iso9660_mount(&installer_iso, installer_iso_source_read,
-                         &installer_iso_source, installer_iso_source.size) != 0)
-        return -1;
-    memcpy(installer_iso_mount, mount_full, strlen(mount_full) + 1u);
-    installer_iso_mounted = 1;
+    if (media_kind == MEDIA_ISO) {
+        struct yn_iso9660_entry entry;
+        return yn_iso9660_lookup(&media_iso, relative, &entry) == 0 &&
+               (entry.flags & 0x02u);
+    }
+    if (media_kind == MEDIA_FAT) {
+        struct yn_fat_entry entry;
+        return yn_fat_lookup(&media_fat, relative, &entry) == 0 && entry.is_directory;
+    }
     return 0;
 }
-
-struct update_entry {char name[256];uint32_t size;int directory;};
-struct update_list_context {unsigned *count;struct update_entry *entries;};
-static int update_collect(void *opaque, const char *name, uint32_t size,
-                          int is_directory)
+static int mountpoint_rejected(const char *full)
+{
+    /* Never shadow the program directory, homes or system directories. */
+    static const char *const rejected[] = {"/exf", "/home", "/etc", "/dev", "/sys", "/proc"};
+    if (!strcmp(full, "/")) return 1;
+    for (unsigned i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i) {
+        size_t n = strlen(rejected[i]);
+        if (!strncmp(full, rejected[i], n) && (!full[n] || full[n] == '/')) return 1;
+    }
+    return 0;
+}
+int yn_rootfs_mount_media(const char *device, const char *mountpoint)
+{
+    char mount_full[YN_EXT2_PATH_MAX];
+    if (!mounted || !device || !*device || !mountpoint) return -4;
+    if (media_mounted) return -5;
+    if (normalize(mountpoint, mount_full, sizeof(mount_full)) != 0) return -4;
+    if (mountpoint_rejected(mount_full)) return -4;
+    struct yn_ext2_inode mount_inode;
+    if (yn_ext2_lookup(&rootfs, mount_full, &mount_inode, NULL) != 0 ||
+        (mount_inode.mode & 0xf000u) != 0x4000u) return -4;
+    yn_media_read_fn reader = NULL;
+    void *context = NULL;
+    int kind = 0;
+    uint32_t size = 0;
+    int rc = yn_media_open(device, &reader, &context, &kind, &size);
+    if (rc != 0) return rc != -2 ? -2 : -2;
+    if (yn_iso9660_mount(&media_iso, reader, context, size) == 0) {
+        media_kind = MEDIA_ISO;
+    } else {
+        int ok = yn_fat_mount(&media_fat, reader, context, size, 0) == 0;
+        if (!ok) {
+            /* MBR-partitioned stick: try each partition as FAT. */
+            uint8_t mbr[512];
+            if (reader(context, 0, mbr, sizeof(mbr)) == 0 &&
+                mbr[510] == 0x55u && mbr[511] == 0xaau) {
+                for (unsigned i = 0; i < 4u && !ok; ++i) {
+                    const uint8_t *part = mbr + 446u + i * 16u;
+                    uint32_t lba = (uint32_t)part[8] | ((uint32_t)part[9] << 8) |
+                                   ((uint32_t)part[10] << 16) | ((uint32_t)part[11] << 24);
+                    if (part[4] && lba &&
+                        yn_fat_mount(&media_fat, reader, context, size, lba * 512u) == 0)
+                        ok = 1;
+                }
+            }
+        }
+        if (!ok) return -3;
+        media_kind = MEDIA_FAT;
+    }
+    media_reader = reader;
+    media_context = context;
+    memcpy(media_mount, mount_full, strlen(mount_full) + 1u);
+    media_mounted = 1;
+    return 0;
+}
+int yn_rootfs_unmount_media(void)
+{
+    if (!media_mounted) return -1;
+    media_mounted = 0;
+    media_kind = MEDIA_NONE;
+    media_mount[0] = 0;
+    return 0;
+}
+struct update_entry { char name[256]; uint32_t size; };
+struct update_list_context { unsigned *count; struct update_entry *entries; };
+static int update_collect(void *opaque, const char *name, uint32_t size)
 {
     struct update_list_context *list = opaque;
+    (void)size;
     if (*list->count >= 128u || strlen(name) >= 256u) return 1;
     struct update_entry *entry = &list->entries[*list->count];
     memcpy(entry->name, name, strlen(name) + 1u);
     entry->size = size;
-    entry->directory = is_directory;
     ++*list->count;
     return 0;
 }
 static uint8_t updater_buffer[65536];
-static int installer_update_copy_directory(const char *iso_path, const char *target_path,
-                                           unsigned depth)
+static int update_copy_directory(const char *source_path, const char *target_path,
+                                 unsigned depth)
 {
-    if (depth > 8u) return -1;
-    static struct update_entry entries[128];
+    if (depth > 7u) return -1;
+    static struct update_entry entries[8][128];
     unsigned count = 0;
-    struct update_list_context context = {&count, entries};
-    if (yn_iso9660_list(&installer_iso, iso_path, update_collect, &context) < 0)
-        return -1;
+    struct update_list_context context = {&count, entries[depth]};
+    if (yn_rootfs_list(source_path, update_collect, &context) != 0) return -1;
     for (unsigned i = 0; i < count; ++i) {
-        char source[YN_EXT2_PATH_MAX], target[YN_EXT2_PATH_MAX];
-        size_t source_n = strlen(iso_path), name_n = strlen(entries[i].name);
+        char source[YN_EXT2_PATH_MAX], target[YN_EXT2_PATH_MAX], relative[YN_EXT2_PATH_MAX];
+        size_t mount_n = strlen(media_mount);
+        size_t source_n = strlen(source_path), name_n = strlen(entries[depth][i].name);
         size_t target_n = strlen(target_path);
         if (source_n + name_n + 2u >= sizeof(source) ||
             target_n + name_n + 2u >= sizeof(target)) return -1;
-        memcpy(source, iso_path, source_n);
+        memcpy(source, source_path, source_n);
         if (source_n && source[source_n - 1u] != '/') source[source_n++] = '/';
-        memcpy(source + source_n, entries[i].name, name_n + 1u);
+        memcpy(source + source_n, entries[depth][i].name, name_n + 1u);
         memcpy(target, target_path, target_n);
         if (target_n && target[target_n - 1u] != '/') target[target_n++] = '/';
-        memcpy(target + target_n, entries[i].name, name_n + 1u);
-        if (entries[i].directory) {
-            if (yn_rootfs_mkdir(target) != 0) return -1;
-            if (installer_update_copy_directory(source, target, depth + 1u) != 0)
-                return -1;
+        memcpy(target + target_n, entries[depth][i].name, name_n + 1u);
+        /* source is an absolute path through the mountpoint. */
+        if (media_relative(source, relative, sizeof(relative)) == 1 &&
+            media_is_dir(relative)) {
+            if (yn_rootfs_mkdir(target) != 0 && !yn_rootfs_exists(target)) return -1;
+            if (update_copy_directory(source, target, depth + 1u) != 0) return -1;
         } else {
+            size_t rel_n = strlen(relative);
+            (void)mount_n; (void)rel_n;
             size_t size = 0;
-            if (entries[i].size > sizeof(updater_buffer)) continue;
-            if (yn_iso9660_read_file(&installer_iso, source,
-                                     updater_buffer, sizeof(updater_buffer),
-                                     &size) != 0 ||
-                yn_rootfs_write(target, updater_buffer, size) != 0)
-                return -1;
+            if (yn_rootfs_read(source, updater_buffer, sizeof(updater_buffer), &size) != 0)
+                continue; /* larger than the bounce buffer, or unreadable */
+            if (yn_rootfs_write(target, updater_buffer, size) != 0) return -1;
         }
     }
     return 0;
 }
-int yn_rootfs_update_from_iso(const char *mountpoint)
+int yn_rootfs_update_from_media(const char *mountpoint)
 {
-    if (!mounted || !installer_iso_mounted) return -1;
-    char mounted[YN_EXT2_PATH_MAX];
-    if (normalize(mountpoint, mounted, sizeof(mounted)) != 0 ||
-        strcmp(mounted, installer_iso_mount) != 0) return -1;
-    static const char *const system_dirs[] = {
-        "exf", "ess", "etc", "var"
-    };
+    if (!mounted || !media_mounted) return -1;
+    char mounted_path[YN_EXT2_PATH_MAX];
+    if (normalize(mountpoint, mounted_path, sizeof(mounted_path)) != 0 ||
+        strcmp(mounted_path, media_mount) != 0) return -1;
+    static const char *const system_dirs[] = {"exf", "ess", "etc", "var"};
     for (unsigned i = 0; i < sizeof(system_dirs) / sizeof(system_dirs[0]); ++i) {
-        char iso_dir[YN_EXT2_PATH_MAX], target_dir[YN_EXT2_PATH_MAX];
-        memcpy(iso_dir, system_dirs[i], strlen(system_dirs[i]) + 1u);
+        char source_dir[YN_EXT2_PATH_MAX], target_dir[YN_EXT2_PATH_MAX];
+        size_t mount_n = strlen(media_mount), dir_n = strlen(system_dirs[i]);
+        if (mount_n + dir_n + 2u >= sizeof(source_dir)) return -1;
+        memcpy(source_dir, media_mount, mount_n);
+        if (mount_n > 1u) source_dir[mount_n++] = '/';
+        memcpy(source_dir + mount_n, system_dirs[i], dir_n + 1u);
         target_dir[0] = '/';
-        memcpy(target_dir + 1u, system_dirs[i], strlen(system_dirs[i]) + 1u);
-        struct yn_iso9660_entry entry;
-        if (yn_iso9660_lookup(&installer_iso, iso_dir, &entry) != 0)
-            continue;
-        if (yn_rootfs_mkdir(target_dir) != 0 &&
-            !yn_rootfs_exists(target_dir)) return -1;
-        if (installer_update_copy_directory(iso_dir, target_dir, 0u) != 0)
-            return -1;
+        memcpy(target_dir + 1u, system_dirs[i], dir_n + 1u);
+        char relative[YN_EXT2_PATH_MAX];
+        if (media_relative(source_dir, relative, sizeof(relative)) != 1 ||
+            !media_is_dir(relative)) continue;
+        if (yn_rootfs_mkdir(target_dir) != 0 && !yn_rootfs_exists(target_dir)) return -1;
+        if (update_copy_directory(source_dir, target_dir, 0u) != 0) return -1;
     }
     return 0;
 }
-#endif
 int yn_rootfs_read(const char *path,void *buffer,size_t capacity,size_t *size_out){
     if(size_out)*size_out=0;
     if(!mounted||(!buffer&&capacity))return -1;
     char full[YN_EXT2_PATH_MAX];if(normalize(path,full,sizeof(full))!=0)return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0) return -1;
-    if (in_iso) return yn_iso9660_read_file(&installer_iso, relative,
-                                           buffer, capacity, size_out);
-#endif
+{
+        char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0) return -1;
+        if (in_media) {
+            if (media_kind == MEDIA_ISO)
+                return yn_iso9660_read_file(&media_iso, relative, buffer, capacity, size_out);
+            if (media_kind == MEDIA_FAT)
+                return yn_fat_read_file(&media_fat, relative, buffer, capacity, size_out);
+            return -1;
+        }
+    }
     if(!strcmp(full, "/dev/null"))return 0;
     if(!strcmp(full, "/dev/zero")){
         if(capacity)memset(buffer, 0, capacity);
@@ -237,12 +285,11 @@ int yn_rootfs_write(const char *path,const void *buffer,size_t length){
     if(!mounted||(!buffer&&length))return -1;
     char full[YN_EXT2_PATH_MAX];
     if(normalize(path,full,sizeof(full))!=0)return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0) return -1;
-    if (in_iso) return -1;
-#endif
+{
+        char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0 || in_media) return -1; /* media is read-only */
+    }
     if(!strcmp(full, "/dev/null")||!strcmp(full, "/dev/zero"))return 0;
     if(!strcmp(full, "/dev/console")){
         for(size_t i=0;i<length;i++)console_write_char(((const char *)buffer)[i]);
@@ -313,25 +360,23 @@ int yn_rootfs_remove(const char *path,int recursive){
     if(!mounted||normalize(path,full,sizeof(full))!=0||!strcmp(full,"/")||
        (!strncmp(full,"/sys",4u)&&(!full[4]||full[4]=='/'))||
        (!strncmp(full,"/dev",4u)&&(!full[4]||full[4]=='/')))return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0 || in_iso) return -1;
-#endif
+{
+        char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0 || in_media) return -1; /* media is read-only */
+    }
     return remove_normalized(full,recursive!=0,0);
 }
 
 struct list_ctx {yn_rootfs_visit_fn visit;void *context;};
-#ifdef YUMNEI_INSTALLER
-struct installer_list_adapter {yn_rootfs_visit_fn visit;void *context;};
-static int installer_iso_visit(void *opaque, const char *name, uint32_t size,
-                               int is_directory)
+struct media_list_adapter {yn_rootfs_visit_fn visit;void *context;};
+static int media_visit(void *opaque, const char *name, uint32_t size,
+                       int is_directory)
 {
-    struct installer_list_adapter *adapter = opaque;
+    struct media_list_adapter *adapter = opaque;
     (void)is_directory;
     return adapter->visit(adapter->context, name, size);
 }
-#endif
 static int ext2_visit(void *opaque,const struct yn_ext2_dirent *entry){
     struct list_ctx *ctx=opaque;
     if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))return 0;
@@ -339,20 +384,23 @@ static int ext2_visit(void *opaque,const struct yn_ext2_dirent *entry){
 }
 int yn_rootfs_list(const char *path,yn_rootfs_visit_fn visit,void *context){
     if(!mounted||!visit)return -1;char full[YN_EXT2_PATH_MAX];if(normalize(path,full,sizeof(full))!=0)return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0) return -1;
-    if (in_iso) {
-        struct installer_list_adapter adapter = {visit, context};
-        return yn_iso9660_list(&installer_iso, relative,
-                               installer_iso_visit, &adapter) == 0 ? 0 : -1;
+{
+        char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0) return -1;
+        if (in_media) {
+            struct media_list_adapter adapter = {visit, context};
+            int rc = media_kind == MEDIA_ISO
+                ? yn_iso9660_list(&media_iso, relative, media_visit, &adapter)
+                : media_kind == MEDIA_FAT
+                ? yn_fat_list(&media_fat, relative, media_visit, &adapter) : -1;
+            return rc == 0 ? 0 : -1;
+        }
     }
-#endif
     struct yn_ext2_inode inode;if(yn_ext2_lookup(&rootfs,full,&inode,NULL)!=0)return -1;
     struct list_ctx ctx={visit,context};int rc=yn_ext2_list_dir(&rootfs,&inode,ext2_visit,&ctx);if(rc!=0)return -1;
     if(!strcmp(full, "/dev")){
-        static const char *const devices[]={"console","null","zero"};
+        static const char *const devices[]={"console","null","zero","cd0","usb0"};
         for(size_t i=0;i<sizeof(devices)/sizeof(devices[0]);i++)
             if(ctx.visit(ctx.context,devices[i],0)!=0)return -1;
     }
@@ -361,35 +409,34 @@ int yn_rootfs_list(const char *path,yn_rootfs_visit_fn visit,void *context){
 const char *yn_rootfs_cwd(void){return cwd;}
 int yn_rootfs_chdir(const char *path){
     char full[YN_EXT2_PATH_MAX];if(!mounted||normalize(path,full,sizeof(full))!=0)return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0) return -1;
-    if (in_iso) {
-        struct yn_iso9660_entry entry;
-        if (yn_iso9660_lookup(&installer_iso, relative, &entry) != 0 ||
-            !(entry.flags & 0x02u)) return -1;
-        strcpy(cwd, full);
-        return 0;
+{   char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0) return -1;
+        if (in_media) {
+            if (!media_is_dir(relative)) return -1;
+            strcpy(cwd, full);
+            return 0;
+        }
     }
-#endif
     struct yn_ext2_inode inode;if(yn_ext2_lookup(&rootfs,full,&inode,NULL)!=0||(inode.mode&0xf000u)!=0x4000u)return -1;
     strcpy(cwd,full);return 0;
 }
 
 int yn_rootfs_exists(const char *path){
     char full[YN_EXT2_PATH_MAX];struct yn_ext2_inode inode;
-#ifdef YUMNEI_INSTALLER
-    if (mounted && normalize(path, full, sizeof(full)) == 0) {
+if (mounted && normalize(path, full, sizeof(full)) == 0) {
         char relative[YN_EXT2_PATH_MAX];
-        int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-        if (in_iso < 0) return 0;
-        if (in_iso) {
-            struct yn_iso9660_entry entry;
-            return yn_iso9660_lookup(&installer_iso, relative, &entry) == 0;
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0) return 0;
+        if (in_media) {
+            struct yn_iso9660_entry iso_entry;
+            struct yn_fat_entry fat_entry;
+            return media_kind == MEDIA_ISO
+                ? yn_iso9660_lookup(&media_iso, relative, &iso_entry) == 0
+                : media_kind == MEDIA_FAT
+                ? yn_fat_lookup(&media_fat, relative, &fat_entry) == 0 : 0;
         }
     }
-#endif
     return mounted&&normalize(path,full,sizeof(full))==0&&
            (device_path(full)||yn_ext2_lookup(&rootfs,full,&inode,NULL)==0);
 }
@@ -397,11 +444,10 @@ int yn_rootfs_exists(const char *path){
 int yn_rootfs_mkdir(const char *path){
     char full[YN_EXT2_PATH_MAX];struct yn_ext2_inode inode;uint32_t parent=0,number=0;
     if(!mounted||!path||!*path||normalize(path,full,sizeof(full))!=0)return -1;
-#ifdef YUMNEI_INSTALLER
-    char relative[YN_EXT2_PATH_MAX];
-    int in_iso = installer_iso_relative(full, relative, sizeof(relative));
-    if (in_iso < 0 || in_iso) return -1;
-#endif
+{   char relative[YN_EXT2_PATH_MAX];
+        int in_media = media_relative(full, relative, sizeof(relative));
+        if (in_media < 0 || in_media) return -1; /* media is read-only */
+    }
     if(yn_ext2_lookup(&rootfs,full,&inode,NULL)==0)return -1;
     char *slash=NULL;for(char *q=full;*q;q++)if(*q=='/')slash=q;
     if(!slash||!slash[1])return -1;

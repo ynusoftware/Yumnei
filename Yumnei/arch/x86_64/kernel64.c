@@ -5,6 +5,7 @@
 #include "../../kernel/drivers/console.h"
 #include "../../kernel/drivers/keyboard.h"
 #include "rootfs64.h"
+#include "../../kernel/fs/ext2.h"
 #include "ata64.h"
 #ifdef YUMNEI_INSTALLER
 #include "installer_ui.h"
@@ -12,6 +13,8 @@
 #include "user_exec64.h"
 #include "../../kernel/user/yex.h"
 #include "net64.h"
+#include "media64.h"
+#include "physmap64.h"
 
 #define MB2_BOOT_MAGIC 0x36d76289u
 #define MB2_TAG_END 0u
@@ -262,27 +265,7 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
     }
 }
 
-static int account_exists(const char *username)
-{
-    size_t size=0;
-    if(!username||!*username||
-       yn_rootfs_read("/etc/passwd",yex_file,sizeof(yex_file)-1u,&size)!=0)
-        return 0;
-    yex_file[size]=0;
-    const char *line=(const char *)yex_file;
-    const char *end=line+size;
-    while(line<end){
-        const char *line_end=line;
-        while(line_end<end&&*line_end!='\n')line_end++;
-        const char *colon=line;
-        while(colon<line_end&&*colon!=':')colon++;
-        size_t name_len=(size_t)(colon-line);
-        if(colon<line_end&&strlen(username)==name_len&&
-           !memcmp(line,username,name_len))return 1;
-        line=line_end<end?line_end+1u:end;
-    }
-    return 0;
-}
+#include "accounts64.h"
 
 static void shell_login(void)
 {
@@ -290,24 +273,12 @@ static void shell_login(void)
     for(;;){
         int length=read_console_line("user: ",username,sizeof(username));
         if(length<=0){console_write("login: enter a username.\n");continue;}
-        int valid=1;
-        for(int i=0;i<length;i++){
-            unsigned char ch=(unsigned char)username[i];
-            if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
-                 (ch>='0'&&ch<='9')||ch=='_'||ch=='-')){valid=0;break;}
-        }
-        if(!valid||!account_exists(username)){
-            console_write("login: unknown account.\n");
-            continue;
-        }
-        memcpy(logged_in_user,username,(size_t)length+1u);
+        if(!account_exists(username)){console_write("login: unknown account.\n");continue;}
+        if(!authenticate(username,0)){console_write("login: authentication failure.\n");continue;}
         break;
     }
-    yn_rootfs_set_home(logged_in_user);
-    if(string_equal_ci(logged_in_user,"root")==0)
-        (void)yn_rootfs_chdir("/home/root");
+    enter_account(username);
     console_write("Welcome, ");console_write(logged_in_user);console_write(".\n");
-    console_write("Note: username-only login; password authentication is not enabled.\n");
 }
 static int tokenize(char *line,char **argv){
     int argc=0;char *p=line;
@@ -373,6 +344,97 @@ static void device_status(void)
 
 #include "syscalls64.h"
 
+static int cmd_eq(const char *a, const char *b)
+{
+    return string_equal_ci(a, b) == 0;
+}
+
+/* Run one command line with the current identity. Built-ins that must
+   change shell state (swusr/regpw/shd/raex/cd/exit) are handled by the
+   caller or here; everything else is a program in /exf (or ./local). */
+static void run_command(int argc, char **argv)
+{
+    if (cmd_eq(argv[0], "swusr")) { command_swusr(argc, argv); return; }
+    if (cmd_eq(argv[0], "regpw")) { command_regpw(argc, argv); return; }
+    if (cmd_eq(argv[0], "shd")) { command_shd(argc, argv); return; }
+    char path[SHELL_LINE_MAX + 16u];
+    size_t n = strlen(argv[0]);
+    if (!strncmp(argv[0], "./", 2)) { /* local program */
+        memcpy(path, argv[0] + 2, n - 1u);
+        if (n < 6u || strcmp(argv[0] + n - 4u, ".yex")) memcpy(path + n - 2u, ".yex", 5u);
+        if (!may_access(path, 0) || run_program(path, argc, argv, 1) != 0)
+            console_write("yex: cannot run program\n");
+        return;
+    }
+    memcpy(path, "/exf/", 5u);
+    for (size_t i = 0; i < n; ++i)
+        path[5u + i] = argv[0][i] >= 'A' && argv[0][i] <= 'Z' ? (char)(argv[0][i] + 32) : argv[0][i];
+    memcpy(path + 5u + n, ".yex", 5u);
+    if (run_program(path, argc, argv, 0) != 0) {
+        console_write("Unknown command: ");
+        console_write(argv[0]);
+        console_write("\n");
+    }
+}
+
+/* raex -s / -i push the previous identity here; exit returns to it. */
+#define SHELL_DEPTH 8
+static char shell_stack[SHELL_DEPTH][32];
+static int shell_depth;
+
+/* raex is this system's sudo: authenticate the invoking user (listed in
+   /etc/raexers, cached 5 minutes), then run the command with the target
+   user's identity; the kernel enforces that identity in syscalls, so a
+   program run this way really runs with those privileges. */
+static void command_raex(int argc, char **argv)
+{
+    const char *target = "root";
+    int at = 1, shell = 0, login = 0, validate = 0, list = 0, forget = 0, non_interactive = 0;
+    for (; at < argc && argv[at][0] == '-'; at++) {
+        if (!strcmp(argv[at], "--")) { at++; break; }
+        if (!strcmp(argv[at], "-u") && at + 1 < argc) target = argv[++at];
+        else if (!strcmp(argv[at], "-s")) shell = 1;
+        else if (!strcmp(argv[at], "-i")) shell = login = 1;
+        else if (!strcmp(argv[at], "-v")) validate = 1;
+        else if (!strcmp(argv[at], "-l")) list = 1;
+        else if (!strcmp(argv[at], "-n")) non_interactive = 1;
+        else if (!strcmp(argv[at], "-k") || !strcmp(argv[at], "-K")) forget = 1;
+        else { console_write("Usage: raex [-n] [-k] [-u user] <command> [args]\n       raex [-u user] -s | -i    start a shell (exit returns)\n       raex -v | -l | -k         refresh, list or forget access\n"); return; }
+    }
+    if (forget) {
+        raex_cached_until = 0;
+        raex_cached_user[0] = 0;
+        if (at >= argc && !shell && !validate && !list) return;
+    }
+    if (at >= argc && !shell && !validate && !list) {
+        console_write("Usage: raex [-n] [-k] [-u user] <command> [args]\n"
+                      "       raex [-u user] -s | -i    start a shell (exit returns)\n"
+                      "       raex -v | -l | -k         refresh, list or forget access\n");
+        return;
+    }
+    if (!account_exists(target)) { console_write("raex: unknown user\n"); return; }
+    if (!raex_authorize(non_interactive)) return;
+    if (list) { console_write(logged_in_user); console_write(" may run ALL commands as any user.\n"); }
+    if (validate || (list && at >= argc && !shell)) return;
+    if (shell) {
+        if (shell_depth >= SHELL_DEPTH) { console_write("raex: too many nested shells\n"); return; }
+        memcpy(shell_stack[shell_depth++], logged_in_user, 32);
+        if (login) enter_account(target); else become(target);
+        return;
+    }
+    if (cmd_eq(argv[at], "cd") || cmd_eq(argv[at], "exit") || cmd_eq(argv[at], "raex")) {
+        console_write("raex: ");
+        console_write(argv[at]);
+        console_write(" is a shell built-in (use raex -s)\n");
+        return;
+    }
+    static char previous[32];
+    memcpy(previous, logged_in_user, 32);
+    become(target);
+    run_command(argc - at, argv + at);
+    become(previous);
+}
+
 static void shell_loop(void)
 {
     char line[SHELL_LINE_MAX];
@@ -390,46 +452,33 @@ static void shell_loop(void)
     console_write("Native x86-64 shell. Type help.\n");
 
     for (;;) {
-        char prompt[48]="local#";
-        size_t user_len=strlen(logged_in_user);
-        if(user_len>31u)user_len=31u;
-        memcpy(prompt+6,logged_in_user,user_len);
-        memcpy(prompt+6+user_len,"|",2u);
+        char prompt[48] = "local#";
+        size_t user_len = strlen(logged_in_user);
+        if (user_len > 31u) user_len = 31u;
+        memcpy(prompt + 6, logged_in_user, user_len);
+        memcpy(prompt + 6 + user_len, "|", 2u);
         apply_theme();
-        (void)read_shell_command(prompt,line,sizeof(line));
+        (void)read_shell_command(prompt, line, sizeof(line));
         int argc = tokenize(line, argv);
         if (!argc) continue;
         /* Only what must change the shell itself is built in. */
-        if (!string_equal_ci(argv[0], "cd")) {
-            if (argc != 2 || yn_rootfs_chdir(argv[1]) != 0)
-                console_write("cd: directory not found\n");
+        if (cmd_eq(argv[0], "cd")) {
+            const char *to = argc == 2 ? argv[1] : yn_rootfs_home();
+            if (argc > 2 || !may_access(to, 0) || yn_rootfs_chdir(to) != 0)
+                console_write("cd: directory not found or permission denied\n");
             continue;
         }
-        if (!string_equal_ci(argv[0], "exit")) {
-            console_write("The system shell cannot be exited.\n");
+        if (cmd_eq(argv[0], "exit")) {
+            if (shell_depth) become(shell_stack[--shell_depth]);
+            else console_write("The system shell cannot be exited.\n");
             continue;
         }
-        char path[SHELL_LINE_MAX + 16u];
-        size_t n = strlen(argv[0]);
-        if (!strncmp(argv[0], "./", 2)) { /* local program */
-            memcpy(path, argv[0] + 2, n - 1u);
-            if (n < 6u || strcmp(argv[0] + n - 4u, ".yex")) memcpy(path + n - 2u, ".yex", 5u);
-            if (run_program(path, argc, argv, 1) != 0) console_write("yex: cannot run program\n");
-            continue;
-        }
-        memcpy(path, "/exf/", 5u);
-        for (size_t i = 0; i < n; ++i)
-            path[5u + i] = argv[0][i] >= 'A' && argv[0][i] <= 'Z' ? (char)(argv[0][i] + 32) : argv[0][i];
-        memcpy(path + 5u + n, ".yex", 5u);
-        if (run_program(path, argc, argv, 0) != 0) {
-            console_write("Unknown command: ");
-            console_write(argv[0]);
-            console_write("\n");
-        }
+        if (cmd_eq(argv[0], "raex")) command_raex(argc, argv);
+        else run_command(argc, argv);
     }
 }
 void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
-    console_init();keyboard_init();console_write("\nYumnei V2.1\nDistributed by YNU Systems\n");
+    console_init();keyboard_init();console_write("\nYumnei V2.1.5\nDistributed by YNU Systems\n");
     console_write("Yumnei: entered x86-64 long mode.\n");
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");
@@ -447,6 +496,7 @@ void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
     console_write("Yumnei: mounted ext2 root; /exf and /home/root available.\n");
     if(yn_user_init()!=0){console_write("Yumnei: fatal: cannot initialize user-mode execution.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: YEX v1 x86-64 user execution enabled.\n");
+    net_calibrate();
     write_sys_files();
     shell_loop();
     for(;;)__asm__ volatile("cli; hlt");

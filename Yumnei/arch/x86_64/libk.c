@@ -16,3 +16,12 @@ int strncmp(const char *a,const char *b,size_t n){for(size_t i=0;i<n;i++){unsign
 char *strcpy(char *d,const char *s){char *r=d;while((*d++=*s++)){}return r;}
 char *strncpy(char *d,const char *s,size_t n){size_t i=0;for(;i<n&&s[i];i++)d[i]=s[i];for(;i<n;i++)d[i]=0;return d;}
 char *strcat(char *d,const char *s){char *r=d;while(*d)d++;while((*d++=*s++)){}return r;}
+char *strstr(const char *haystack,const char *needle){
+    if(!*needle)return (char*)haystack;
+    for(;*haystack;haystack++){
+        const char *h=haystack,*n=needle;
+        while(*n&&*h==*n){h++;n++;}
+        if(!*n)return (char*)haystack;
+    }
+    return NULL;
+}

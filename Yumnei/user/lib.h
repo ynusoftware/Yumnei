@@ -6,9 +6,7 @@
 enum { SYS_EXIT, SYS_WRITE, SYS_ARGS, SYS_READ, SYS_SAVE, SYS_LIST, SYS_KEY, SYS_INFO,
        SYS_CLEAR, SYS_EXISTS, SYS_SCREEN, SYS_EXEC, SYS_COLOR, SYS_STATUS, SYS_MKDIR,
        SYS_REMOVE,
-#ifdef YUMNEI_INSTALLER
-       SYS_MOUNTISO, SYS_UPDATE,
-#endif
+       SYS_MOUNT, SYS_UPDATE,
        SYS_DOWNLOAD = 18
 };
 static long sys(long n, long a, long b, long c)

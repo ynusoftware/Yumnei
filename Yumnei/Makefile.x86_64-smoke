@@ -16,7 +16,16 @@ LIMINE_HOST_TOOL = $(LIMINE_DIR)/limine
 endif
 LIMINE_BIOS_CD = $(LIMINE_DIR)/limine-bios-cd.bin
 LIMINE_UEFI_CD = $(LIMINE_DIR)/limine-uefi-cd.bin
-CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -I. -Iinclude
+# The installer UI is one very large translation unit; clang -O2 on the
+# MSYS2 clang 23 toolchain eliminates some of its volatile screen calls
+# (and their strings). -O1 keeps the whole wizard intact and is plenty
+# fast for the installer. The installed system kernel still uses -O2.
+ifeq ($(INSTALLER_BUILD),1)
+YI_OPT := -O1
+else
+YI_OPT ?= -O2
+endif
+CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra $(YI_OPT) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -I. -Iinclude
 ifeq ($(INSTALLER_BUILD),1)
 CFLAGS += -DYUMNEI_INSTALLER
 endif
@@ -25,18 +34,13 @@ ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie
 LDFLAGS := -m elf_x86_64 -nostdlib -static -T linker64.ld
 
 C_SOURCES := arch/x86_64/kernel64.c arch/x86_64/ata64.c arch/x86_64/rootfs64.c \
-             arch/x86_64/user_exec64.c arch/x86_64/libk.c kernel/user/elf_format.c kernel/drivers/console.c kernel/drivers/keyboard.c kernel/fs/ext2.c kernel/user/yex.c
-ifeq ($(INSTALLER_BUILD),1)
-C_SOURCES += kernel/fs/iso9660.c
-endif
+             arch/x86_64/user_exec64.c arch/x86_64/libk.c kernel/user/elf_format.c kernel/drivers/console.c kernel/drivers/keyboard.c kernel/fs/ext2.c kernel/user/yex.c \
+             arch/x86_64/media64.c arch/x86_64/physmap64.c kernel/fs/iso9660.c kernel/fs/fat.c
 ASM_SOURCES := arch/x86_64/boot64.S arch/x86_64/user_entry64.S
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
 
-COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wp wrtf raex ypt help yex fetin
-ifeq ($(INSTALLER_BUILD),1)
-COMMANDS += mntu upd
-endif
+COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wp wrtf cfl chkif ckif raex ypt help yex fetin mntu upd
 USER_CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -Wno-unused-function -Os -U_FORTIFY_SOURCE -I. -Iinclude -Iuser
 ifeq ($(INSTALLER_BUILD),1)
 USER_CFLAGS += -DYUMNEI_INSTALLER

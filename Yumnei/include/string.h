@@ -14,5 +14,6 @@ int strncmp(const char *left, const char *right, size_t length);
 char *strcpy(char *destination, const char *source);
 char *strncpy(char *destination, const char *source, size_t length);
 char *strcat(char *destination, const char *source);
+char *strstr(const char *haystack, const char *needle);
 
 #endif
