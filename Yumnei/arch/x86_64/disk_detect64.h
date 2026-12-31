@@ -2,6 +2,7 @@
 #define YUMNEI_DISK_DETECT64_H
 
 #include <stdint.h>
+#include "ahci64.h"
 
 #define YN_DISK_MAX 4u
 
@@ -24,6 +25,23 @@ static inline int yn_disk_identify(uint8_t channel,uint8_t drive,struct yn_detec
     const uint16_t status_port=(uint16_t)(io+7u);
     uint16_t identify[256];
     if(!disk||drive>1u)return -1;
+    /* AHCI/SATA disks enumerate through the AHCI driver first; the legacy
+       IDE probe below runs when no AHCI slot maps to this channel/drive. */
+    if(yn_ahci_init()==0){
+        int slot=yn_ahci_slot_for(channel,drive);
+        if(slot>=0){
+            uint64_t sec=0;
+            int l48=0;
+            char model[41];
+            if(yn_ahci_identify_slot(slot,&sec,&l48,model)==0&&sec){
+                disk->channel=channel;disk->drive=drive;
+                disk->sectors=sec;disk->lba48=(uint8_t)l48;
+                for(unsigned i=0;i<41u;i++)disk->model[i]=model[i];
+                disk->model[40]=0;
+                return 0;
+            }
+        }
+    }
     yn_disk_outb((uint16_t)(io+6u),(uint8_t)(0xa0u|(drive<<4)));yn_disk_delay(control);
     yn_disk_outb((uint16_t)(io+2u),0);yn_disk_outb((uint16_t)(io+3u),0);
     yn_disk_outb((uint16_t)(io+4u),0);yn_disk_outb((uint16_t)(io+5u),0);

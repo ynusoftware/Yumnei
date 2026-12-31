@@ -1,4 +1,5 @@
 #include "ata64.h"
+#include "ahci64.h"
 
 static uint16_t ata_io=0x1f0u;
 static uint16_t ata_control=0x3f6u;
@@ -20,6 +21,11 @@ static uint16_t ata_control=0x3f6u;
 static uint64_t sectors;
 static uint8_t selected_drive;
 static int lba48_supported;
+/* When an AHCI controller with disks is present, channel/drive pairs map
+   onto its first SATA ports (see ahci64.c) and take precedence over the
+   legacy IDE channels below. */
+static int selected_is_ahci;
+static int selected_ahci_slot = -1;
 
 static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p));}
 static inline uint8_t inb(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p));return v;}
@@ -39,6 +45,23 @@ static int wait_done(void){
 
 int yn_ata64_init_device(uint8_t channel,uint8_t drive){
     if(channel>1u||drive>1u)return -1;
+    if(yn_ahci_init()==0){
+        int slot=yn_ahci_slot_for(channel,drive);
+        if(slot>=0){
+            uint64_t sec=0;
+            int l48=0;
+            char model[41];
+            if(yn_ahci_identify_slot(slot,&sec,&l48,model)==0&&sec){
+                sectors=sec;
+                lba48_supported=l48;
+                selected_is_ahci=1;
+                selected_ahci_slot=slot;
+                return 0;
+            }
+        }
+    }
+    selected_is_ahci=0;
+    selected_ahci_slot=-1;
     /* This initial PIO implementation supports both legacy IDE channels. */
     uint16_t io=channel?0x170u:0x1f0u;
     uint16_t control=channel?0x376u:0x3f6u;
@@ -105,6 +128,9 @@ static int select_lba(uint64_t lba,uint16_t count,uint8_t command){
 
 static int transfer(uint64_t lba,uint32_t count,void *buffer,int write){
     if(!buffer||!count)return -1;
+    if(selected_is_ahci)
+        return write?yn_ahci_write(selected_ahci_slot,lba,count,buffer)
+                    :yn_ahci_read(selected_ahci_slot,lba,count,buffer);
     uint16_t *words=(uint16_t*)buffer;
     while(count){
         uint16_t batch=(uint16_t)(count>65535u?65535u:count);

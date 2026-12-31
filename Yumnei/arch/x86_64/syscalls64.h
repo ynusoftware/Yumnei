@@ -163,7 +163,7 @@ static char *append_number(char *to, uint64_t v)
 static void write_sys_files(void)
 {
     static char text[256];
-    sys_file("/sys/version", "Yumnei 2.1.5 x86_64\n");
+    sys_file("/sys/version", "Yumnei 2.1.7 x86_64\n");
 
     uint32_t words[13] = {0}, max, b, c, d;
     __asm__ volatile("cpuid" : "=a"(max), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u));

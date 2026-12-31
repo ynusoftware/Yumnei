@@ -156,7 +156,7 @@ static int command(int argc)
 #elif defined(CMD_whoami)
     print(info(0)); print("\n");
 #elif defined(CMD_uname)
-    print("Yumnei 2.1.5 x86_64\n");
+    print("Yumnei 2.1.7 x86_64\n");
 #elif defined(CMD_clear)
     sys(SYS_CLEAR, 0, 0, 0);
 #elif defined(CMD_status)

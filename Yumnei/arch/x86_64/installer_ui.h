@@ -25,10 +25,10 @@ static void password_hash(const char *salt,const char *password,char out[65]);
 #define YI_NEXT   0x41u /* bottom-right Next button: dark blue on bright blue */
 #define YI_HINT   0x23u /* footer hints: cyan on deep navy */
 /* Release version. Bump the patch component for every update
-   (2.1 -> 2.1.1 -> 2.1.2 -> 2.1.3 -> 2.1.4 -> 2.1.5 -> ...); keep the matching strings in
+   (2.1 -> 2.1.1 -> 2.1.2 -> 2.1.3 -> 2.1.4 -> 2.1.5 -> 2.1.6 -> 2.1.7 -> ...); keep the matching strings in
    tools/mkrootfs.py (/etc/os-release, /etc/motd), kernel64.c,
    syscalls64.h and user/cmd.c in step. */
-#define YI_VERSION "2.1.5"
+#define YI_VERSION "2.1.7"
 
 static inline void yi_out(uint16_t port,uint8_t value){__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 static void yi_palette(void){
@@ -46,6 +46,8 @@ static void yi_palette(void){
 }
 static volatile uint16_t *const yi_vga=(volatile uint16_t *)0xb8000;
 static unsigned yi_confirm_part;
+static struct yn_mbr_slot yi_slots[8];
+static unsigned yi_slot_count;
 static unsigned yi_confirm_choice; /* confirm prompt: 0 = Do it, 1 = Cancel */
 static const char *yi_result_text="";
 static int yi_success;
@@ -139,18 +141,25 @@ static unsigned yi_image_partition(const uint8_t *image,uint32_t image_size,uint
     return 0;
 }
 static void yi_partition_line(unsigned index,unsigned y,int focused,
-                              const struct yn_mbr_partition *part,int table_ok,
+                              const struct yn_mbr_slot *slot,int available,
                               unsigned root,unsigned boot){
     uint8_t color=focused?YI_FOCUS:YI_BUTTON;
     for(unsigned x=5;x<75;x++)yi_put(x,y,' ',color);
-    if(!table_ok){yi_text(9,y,"Partition table unavailable",YI_WARN);return;}
-    if(!part->type){yi_text(9,y,"[empty]",color);return;}
-    yi_put(7,y,(uint8_t)('1'+index),color);
-    yi_text(9,y,part->type==YN_MBR_PARTITION_TYPE?"Linux ext2":
-            part->type==YN_MBR_FAT16_TYPE?"FAT16 boot":"Other partition",color);
-    yi_size(52,y,(uint64_t)part->sectors/2048u,color);
-    if(index==root)yi_text(68,y,"ROOT",YI_TAG);
-    else if(index==boot)yi_text(68,y,"BOOT",YI_TAG);
+    if(!available){yi_text(10,y,"Partition table unavailable",YI_WARN);return;}
+    const struct yn_mbr_partition *part=&slot->part;
+    if(!part->type){yi_text(10,y,"[empty]",color);return;}
+    if(slot->is_logical){
+        yi_put(7,y,'L',color);
+        yi_put(8,y,(uint8_t)('0'+slot->logical_index),color);
+    }else{
+        yi_put(7,y,(uint8_t)('1'+slot->primary_index),color);
+    }
+    yi_text(10,y,part->type==YN_MBR_PARTITION_TYPE?"Linux ext2":
+            part->type==YN_MBR_FAT16_TYPE?"FAT16 boot":
+            yn_mbr_is_extended_type(part->type)?"Extended (logical inside)":"Other partition",color);
+    yi_size(54,y,(uint64_t)part->sectors/2048u,color);
+    if(!slot->is_logical&&slot->primary_index==root)yi_text(68,y,"ROOT",YI_TAG);
+    else if(!slot->is_logical&&slot->primary_index==boot)yi_text(68,y,"BOOT",YI_TAG);
 }
 static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_disk *disks,
                       unsigned disk_count,unsigned selected,int image_available,
@@ -208,13 +217,21 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
             yi_center(18,"Select the primary-master disk for Limine boot.",YI_WARN);
         else yi_center(18,"Partition mode can preserve other partitions.",YI_BODY);
     }else if(page==4&&selected<disk_count){
-        yi_center(6,"Partition manager",YI_HEAD);
-        for(unsigned i=0;i<YN_MBR_PARTITIONS;i++)
-            yi_partition_line(i,8u+i,choice==i,&parts[i],table_ok,root,boot);
-        static const char *actions[]={"Create Yumnei ext2 partition","Create FAT16 boot partition",
-                                      "Delete highlighted partition","Use highlighted as ext2 root",
-                                      "Use highlighted as FAT16 boot","Format + install Yumnei"};
-        for(unsigned i=0;i<6u;i++)yi_button(13u+i,actions[i],choice==i+4u);
+        /* Eight visible slots: 4 primaries plus logicals inside any
+           extended container. Actions sit below in two columns. */
+        unsigned nav_slots=table_ok&&yi_slot_count?yi_slot_count:8u;
+        static const struct yn_mbr_slot empty_slot={0};
+        yi_center(5,"Partition manager",YI_HEAD);
+        for(unsigned i=0;i<8u;i++)
+            yi_partition_line(i,6u+i,choice==i,
+                              i<yi_slot_count?&yi_slots[i]:&empty_slot,
+                              table_ok,root,boot);
+        static const char *actions[]={"Create ext2 root","Create FAT16 boot",
+                                      "Delete highlighted","Use as ext2 root",
+                                      "Use as FAT16 boot","Format + install"};
+        for(unsigned i=0;i<6u;i++)
+            yi_button2(i&1u?41u:5u,i&1u?75u:39u,15u+i/2u,actions[i],
+                       choice==nav_slots+i);
         if(root<YN_MBR_PARTITIONS&&boot<YN_MBR_PARTITIONS)
             yi_text(12,19,"ROOT and BOOT targets selected",YI_TAG);
         else yi_text(12,19,"Select both ROOT and BOOT targets to install",YI_WARN);
@@ -229,12 +246,18 @@ static void yi_screen(unsigned page,unsigned choice,const struct yn_detected_dis
         yi_center(17,"Do not turn off the computer.",YI_BODY);
     }else if(page==7&&selected<disk_count){
         /* Identify exactly what is about to be destroyed. */
-        if(confirm_action==2u&&yi_confirm_part<YN_MBR_PARTITIONS){
+        if(confirm_action==2u&&yi_confirm_part<yi_slot_count){
+            const struct yn_mbr_slot *slot=&yi_slots[yi_confirm_part];
             yi_text(20,9,"Partition",YI_HEAD);
-            yi_put(30,9,(uint8_t)('1'+yi_confirm_part),YI_HEAD);
-            yi_text(32,9,parts[yi_confirm_part].type==YN_MBR_PARTITION_TYPE?"Linux ext2":
-                    parts[yi_confirm_part].type==YN_MBR_FAT16_TYPE?"FAT16 boot":"Other partition",YI_HEAD);
-            yi_size(46,9,(uint64_t)parts[yi_confirm_part].sectors/2048u,YI_HEAD);
+            if(slot->is_logical){
+                yi_put(30,9,'L',YI_HEAD);
+                yi_put(31,9,(uint8_t)('0'+slot->logical_index),YI_HEAD);
+            }else{
+                yi_put(30,9,(uint8_t)('1'+slot->primary_index),YI_HEAD);
+            }
+            yi_text(33,9,slot->part.type==YN_MBR_PARTITION_TYPE?"Linux ext2":
+                    slot->part.type==YN_MBR_FAT16_TYPE?"FAT16 boot":"Other partition",YI_HEAD);
+            yi_size(46,9,(uint64_t)slot->part.sectors/2048u,YI_HEAD);
         }else{
             yi_center(9,disks[selected].model[0]?disks[selected].model:"ATA disk",YI_HEAD);
         }
@@ -802,6 +825,16 @@ static void yi_reboot(void){
     for(;;)__asm__ volatile("cli; hlt");
 }
 
+/* (Re)load primaries + logicals into yi_slots; also fills parts[]. */
+static int yi_reload_slots(uint8_t channel,uint8_t drive,
+                           struct yn_mbr_partition *parts){
+    uint64_t total=0;
+    int result=yn_mbr_load_slots(channel,drive,parts,yi_slots,8u,
+                                 &yi_slot_count,&total);
+    if(result!=YN_MBR_OK)yi_slot_count=0;
+    return result;
+}
+
 static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
     struct yn_detected_disk disks[YN_DISK_MAX];
     struct yn_mbr_partition parts[YN_MBR_PARTITIONS]={{0}};
@@ -831,10 +864,12 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
             if(k==KEY_UP)choice=choice?choice-1u:disk_count-1u;
             else choice=(choice+1u)%disk_count;
         }else if(page==4&&(k==KEY_UP||k==KEY_DOWN)){
-            choice=(choice+(k==KEY_DOWN?1u:9u))%10u;
+            unsigned nav_slots=table_ok&&yi_slot_count?yi_slot_count:8u;
+            unsigned total_choices=nav_slots+6u;
+            choice=(choice+(k==KEY_DOWN?1u:total_choices-1u))%total_choices;
             /* The highlighted partition is the target of Delete/Use-as
                actions, even if Enter was not pressed on its row first. */
-            if(choice<YN_MBR_PARTITIONS)part_choice=choice;
+            if(choice<nav_slots)part_choice=choice;
         }else if(page==7&&(k==KEY_UP||k==KEY_DOWN||k==KEY_LEFT||k==KEY_RIGHT)){
             yi_confirm_choice^=1u;
         }else if(page==7&&(k=='\n'||k=='\r')){
@@ -843,15 +878,30 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
             }else{ /* Do it */
                 int result;
                 if(confirm_action==2u){
-                    /* Act on exactly the partition the confirm screen showed. */
-                    result=yn_mbr_delete_partition(disks[selected].channel,disks[selected].drive,yi_confirm_part);
-                    if(result==YN_MBR_OK){
-                        if(root==yi_confirm_part)root=YN_MBR_PARTITIONS;
-                        if(boot==yi_confirm_part)boot=YN_MBR_PARTITIONS;
-                        part_choice=yi_confirm_part;
-                        result=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
-                                            &(uint64_t){0});
-                        table_ok=result==YN_MBR_OK;
+                    /* Act on exactly the slot the confirm screen showed. */
+                    if(yi_confirm_part>=yi_slot_count){
+                        result=YN_MBR_ERR_PARTITION;
+                    }else{
+                        const struct yn_mbr_slot *slot=&yi_slots[yi_confirm_part];
+                        if(slot->is_logical){
+                            result=yn_mbr_delete_logical(disks[selected].channel,
+                                                         disks[selected].drive,slot);
+                        }else{
+                            result=yn_mbr_delete_partition(disks[selected].channel,
+                                                           disks[selected].drive,
+                                                           slot->primary_index);
+                            if(result==YN_MBR_OK){
+                                if(root==slot->primary_index)root=YN_MBR_PARTITIONS;
+                                if(boot==slot->primary_index)boot=YN_MBR_PARTITIONS;
+                            }
+                        }
+                        if(result==YN_MBR_OK){
+                            part_choice=yi_confirm_part;
+                            result=yi_reload_slots(disks[selected].channel,
+                                                   disks[selected].drive,parts);
+                            table_ok=result==YN_MBR_OK;
+                            if(part_choice>=yi_slot_count)part_choice=0;
+                        }
                     }
                     yi_result(result,4);
                     page=5;
@@ -903,12 +953,13 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                     yi_screen(6,0,disks,disk_count,selected,image!=NULL,parts,table_ok,root,boot,confirm_action);
                     result=yn_mbr_install_partition(disks[selected].channel,disks[selected].drive,image,image_size,root,boot);
                     if(result==YN_MBR_OK){
-                        result=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
-                                            &(uint64_t){0});
+                        result=yi_reload_slots(disks[selected].channel,
+                                               disks[selected].drive,parts);
                         table_ok=result==YN_MBR_OK;
-                        if(table_ok)for(unsigned i=0;i<YN_MBR_PARTITIONS;i++){
-                            if(parts[i].start==root_start)root=i;
-                            if(parts[i].start==boot_start)boot=i;
+                        if(table_ok)for(unsigned i=0;i<yi_slot_count;i++){
+                            if(yi_slots[i].is_logical)continue;
+                            if(yi_slots[i].part.start==root_start)root=yi_slots[i].primary_index;
+                            if(yi_slots[i].part.start==boot_start)boot=yi_slots[i].primary_index;
                         }
                     }
                     if(result==YN_MBR_OK){
@@ -990,28 +1041,31 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                 }else if(choice==0){confirm_action=0;page=7;}
                 else{
                     page=4;choice=0;part_choice=0;root=boot=YN_MBR_PARTITIONS;
-                    table_ok=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
-                                         &(uint64_t){0})==YN_MBR_OK;
+                    table_ok=yi_reload_slots(disks[selected].channel,
+                                                 disks[selected].drive,parts)==YN_MBR_OK;
                     if(!table_ok)for(unsigned i=0;i<YN_MBR_PARTITIONS;i++)parts[i]=(struct yn_mbr_partition){0};
                 }
                 yi_confirm_choice=1;
             }else if(page==4&&disks[selected].channel==0u&&disks[selected].drive==0u){
-                if(choice<YN_MBR_PARTITIONS){part_choice=choice;}
-                else if(choice==4u||choice==5u){
+                unsigned nav_slots=table_ok&&yi_slot_count?yi_slot_count:8u;
+                unsigned action=choice>=nav_slots?choice-nav_slots:0u;
+                if(choice<nav_slots){part_choice=choice;}
+                else if(action==0u||action==1u){
                     uint32_t start=0,source_start=0,source_sectors=0;
                     int valid=yi_image_partition(image,image_size,YN_MBR_PARTITION_TYPE,&source_start,&source_sectors);
                     int result=YN_MBR_ERR_IMAGE;
-                    if(choice==4u&&valid)result=yn_mbr_create_root_partition(disks[selected].channel,disks[selected].drive,source_sectors,&start);
-                    else if(choice==5u)result=yn_mbr_create_boot_partition(disks[selected].channel,disks[selected].drive,&start);
+                    if(action==0u&&valid)result=yn_mbr_create_root_partition(disks[selected].channel,disks[selected].drive,source_sectors,&start);
+                    else if(action==1u)result=yn_mbr_create_boot_partition(disks[selected].channel,disks[selected].drive,&start);
                     yi_result(result,4);
                     if(result==YN_MBR_OK){
-                        result=yn_mbr_load(disks[selected].channel,disks[selected].drive,parts,
-                                           &(uint64_t){0});
+                        result=yi_reload_slots(disks[selected].channel,
+                                               disks[selected].drive,parts);
                         table_ok=result==YN_MBR_OK;
                         if(table_ok){
-                            for(unsigned i=0;i<YN_MBR_PARTITIONS;i++){
-                                if(parts[i].start==start){
-                                    if(choice==4u)root=i;else boot=i;
+                            for(unsigned i=0;i<yi_slot_count;i++){
+                                if(yi_slots[i].is_logical)continue;
+                                if(yi_slots[i].part.start==start){
+                                    if(action==0u)root=yi_slots[i].primary_index;else boot=yi_slots[i].primary_index;
                                     part_choice=i;
                                 }
                             }
@@ -1020,15 +1074,19 @@ static void yn_installer_ui(const uint8_t *image,uint32_t image_size){
                             page=5;
                         }
                     }else page=5;
-                }else if(choice==6u){
-                    if(table_ok&&parts[part_choice].type){
+                }else if(action==2u){
+                    if(table_ok&&part_choice<yi_slot_count&&yi_slots[part_choice].part.type){
                         confirm_action=2;yi_confirm_part=part_choice;page=7;yi_confirm_choice=1;
                     }
-                }else if(choice==7u){
-                    if(table_ok&&parts[part_choice].type==YN_MBR_PARTITION_TYPE)root=part_choice;
-                }else if(choice==8u){
-                    if(table_ok&&parts[part_choice].type==YN_MBR_FAT16_TYPE)boot=part_choice;
-                }else if(choice==9u&&table_ok&&root<YN_MBR_PARTITIONS&&boot<YN_MBR_PARTITIONS&&image){
+                }else if(action==3u){
+                    if(table_ok&&part_choice<yi_slot_count&&!yi_slots[part_choice].is_logical&&
+                       yi_slots[part_choice].part.type==YN_MBR_PARTITION_TYPE)
+                        root=yi_slots[part_choice].primary_index;
+                }else if(action==4u){
+                    if(table_ok&&part_choice<yi_slot_count&&!yi_slots[part_choice].is_logical&&
+                       yi_slots[part_choice].part.type==YN_MBR_FAT16_TYPE)
+                        boot=yi_slots[part_choice].primary_index;
+                }else if(action==5u&&table_ok&&root<YN_MBR_PARTITIONS&&boot<YN_MBR_PARTITIONS&&image){
                     confirm_action=1;page=7;yi_confirm_choice=1;
                 }
             }

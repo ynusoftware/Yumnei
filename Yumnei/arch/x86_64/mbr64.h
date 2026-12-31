@@ -36,6 +36,20 @@ struct yn_mbr_partition {
 static uint8_t yn_mbr_sector0[512] __attribute__((aligned(2)));
 static uint8_t yn_mbr_sector1[512] __attribute__((aligned(2)));
 static uint8_t yn_mbr_verify[512] __attribute__((aligned(2)));
+static uint8_t yn_mbr_ebr[512] __attribute__((aligned(2)));
+static uint8_t yn_mbr_ebr2[512] __attribute__((aligned(2)));
+
+/* One visible partition slot: a primary, or a logical partition inside an
+   extended container (start already made absolute). */
+struct yn_mbr_slot {
+    struct yn_mbr_partition part;
+    int is_logical;
+    unsigned primary_index;  /* own index, or containing primary for logicals */
+    unsigned logical_index;  /* 1-based among logicals, 0 for primaries */
+    uint32_t ebr_lba;        /* logicals: this partition's EBR sector */
+    uint32_t prev_ebr_lba;   /* logicals: previous EBR (0 for the first) */
+    uint32_t ext_start;      /* logicals: extended container start */
+};
 
 static inline uint32_t yn_mbr_get32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -93,6 +107,106 @@ static inline int yn_mbr_load(uint8_t channel,uint8_t drive,
         }
     }
     return YN_MBR_OK;
+}
+
+
+static inline int yn_mbr_is_extended_type(uint8_t type) {
+    return type==0x05u || type==YN_MBR_EXTENDED_TYPES || type==0x85u;
+}
+
+/* Load primaries into partitions[] and every visible slot (primaries
+   first, then logicals from each extended container) into slots[]. */
+static inline int yn_mbr_load_slots(uint8_t channel,uint8_t drive,
+                                    struct yn_mbr_partition partitions[YN_MBR_PARTITIONS],
+                                    struct yn_mbr_slot *slots,unsigned max_slots,
+                                    unsigned *count_out,uint64_t *total_out) {
+    int result=yn_mbr_load(channel,drive,partitions,total_out);
+    if (result!=YN_MBR_OK) return result;
+    unsigned count=0;
+    for (unsigned i=0;i<YN_MBR_PARTITIONS;i++) {
+        if (count>=max_slots) break;
+        struct yn_mbr_slot *slot=&slots[count++];
+        slot->part=partitions[i];
+        slot->is_logical=0;
+        slot->primary_index=i;
+        slot->logical_index=0;
+        slot->ebr_lba=0;
+        slot->prev_ebr_lba=0;
+        slot->ext_start=0;
+    }
+    unsigned logical_number=0;
+    for (unsigned i=0;i<YN_MBR_PARTITIONS;i++) {
+        if (!yn_mbr_is_extended_type(partitions[i].type)) continue;
+        uint32_t ebr=partitions[i].start,prev=0;
+        for (unsigned guard=0;guard<32u&&count<max_slots;guard++) {
+            if (yn_ata64_read(ebr,1,yn_mbr_ebr)!=0) break;
+            if (yn_mbr_ebr[510]!=0x55u||yn_mbr_ebr[511]!=0xaau) break;
+            const uint8_t *entry0=yn_mbr_ebr+446u;
+            if (entry0[4]) {
+                uint32_t rel_start=yn_mbr_get32(entry0+8u);
+                uint32_t count_sectors=yn_mbr_get32(entry0+12u);
+                uint64_t abs_start=(uint64_t)ebr+rel_start;
+                if (!count_sectors||abs_start+count_sectors>*total_out) break;
+                struct yn_mbr_slot *slot=&slots[count++];
+                slot->part.type=entry0[4];
+                slot->part.status=entry0[0];
+                slot->part.start=(uint32_t)abs_start;
+                slot->part.sectors=count_sectors;
+                slot->is_logical=1;
+                slot->primary_index=i;
+                slot->logical_index=++logical_number;
+                slot->ebr_lba=ebr;
+                slot->prev_ebr_lba=prev;
+                slot->ext_start=partitions[i].start;
+            }
+            const uint8_t *entry1=yn_mbr_ebr+462u;
+            if (!yn_mbr_is_extended_type(entry1[4])) break;
+            uint64_t next=(uint64_t)partitions[i].start+yn_mbr_get32(entry1+8u);
+            if (next<=ebr||next>*total_out) break;
+            prev=ebr;
+            ebr=(uint32_t)next;
+        }
+    }
+    *count_out=count;
+    return YN_MBR_OK;
+}
+
+static inline int yn_mbr_ebr_write_verified(uint32_t lba,const uint8_t *sector) {
+    if (yn_ata64_write(lba,1,sector)!=0) return YN_MBR_ERR_WRITE;
+    if (yn_ata64_read(lba,1,yn_mbr_verify)!=0) return YN_MBR_ERR_VERIFY;
+    for (unsigned i=0;i<512u;i++)
+        if (yn_mbr_verify[i]!=sector[i]) return YN_MBR_ERR_VERIFY;
+    return YN_MBR_OK;
+}
+
+/* Delete one logical partition by unlinking it from the EBR chain:
+   the next EBR takes its place, or the previous link is severed. */
+static inline int yn_mbr_delete_logical(uint8_t channel,uint8_t drive,
+                                        const struct yn_mbr_slot *slot) {
+    if (!slot||!slot->is_logical) return YN_MBR_ERR_PARTITION;
+    if (yn_ata64_init_device(channel,drive)!=0) return YN_MBR_ERR_DEVICE;
+    if (yn_ata64_read(slot->ebr_lba,1,yn_mbr_ebr)!=0) return YN_MBR_ERR_READ;
+    if (yn_mbr_ebr[510]!=0x55u||yn_mbr_ebr[511]!=0xaau) return YN_MBR_ERR_TABLE;
+    const uint8_t *entry1=yn_mbr_ebr+462u;
+    if (yn_mbr_is_extended_type(entry1[4])) {
+        uint64_t next=(uint64_t)slot->ext_start+yn_mbr_get32(entry1+8u);
+        if (next<=slot->ebr_lba) return YN_MBR_ERR_TABLE;
+        if (yn_ata64_read((uint32_t)next,1,yn_mbr_ebr2)!=0) return YN_MBR_ERR_READ;
+        /* The moved partition's start is relative to its own EBR: rebase it
+           onto this EBR so its absolute start does not change. (Its
+           next-EBR link is relative to the container start, unchanged.) */
+        uint64_t abs_start=next+yn_mbr_get32(yn_mbr_ebr2+446u+8u);
+        yn_mbr_put32(yn_mbr_ebr2+446u+8u,(uint32_t)(abs_start-slot->ebr_lba));
+        return yn_mbr_ebr_write_verified(slot->ebr_lba,yn_mbr_ebr2);
+    }
+    if (!slot->prev_ebr_lba) {
+        /* The only logical partition: blank its EBR, ending the chain. */
+        memset(yn_mbr_ebr,0,512);
+        return yn_mbr_ebr_write_verified(slot->ebr_lba,yn_mbr_ebr);
+    }
+    if (yn_ata64_read(slot->prev_ebr_lba,1,yn_mbr_ebr2)!=0) return YN_MBR_ERR_READ;
+    memset(yn_mbr_ebr2+462u,0,16);
+    return yn_mbr_ebr_write_verified(slot->prev_ebr_lba,yn_mbr_ebr2);
 }
 
 static inline int yn_mbr_store_table(void) {

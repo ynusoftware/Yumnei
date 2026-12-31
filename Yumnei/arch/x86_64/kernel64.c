@@ -478,7 +478,7 @@ static void shell_loop(void)
     }
 }
 void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
-    console_init();keyboard_init();console_write("\nYumnei V2.1.5\nDistributed by YNU Systems\n");
+    console_init();keyboard_init();console_write("\nYumnei V2.1.7\nDistributed by YNU Systems\n");
     console_write("Yumnei: entered x86-64 long mode.\n");
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");

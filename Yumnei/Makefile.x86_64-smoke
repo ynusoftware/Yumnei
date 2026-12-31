@@ -35,7 +35,7 @@ LDFLAGS := -m elf_x86_64 -nostdlib -static -T linker64.ld
 
 C_SOURCES := arch/x86_64/kernel64.c arch/x86_64/ata64.c arch/x86_64/rootfs64.c \
              arch/x86_64/user_exec64.c arch/x86_64/libk.c kernel/user/elf_format.c kernel/drivers/console.c kernel/drivers/keyboard.c kernel/fs/ext2.c kernel/user/yex.c \
-             arch/x86_64/media64.c arch/x86_64/physmap64.c kernel/fs/iso9660.c kernel/fs/fat.c
+             arch/x86_64/media64.c arch/x86_64/physmap64.c arch/x86_64/ahci64.c kernel/fs/iso9660.c kernel/fs/fat.c
 ASM_SOURCES := arch/x86_64/boot64.S arch/x86_64/user_entry64.S
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))

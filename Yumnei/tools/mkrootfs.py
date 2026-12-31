@@ -15,13 +15,13 @@ DIRECTORIES = (
 
 FILES = {
     "etc/os-release": (
-        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.1.5"\nID=yumnei\n'
-        'VERSION_ID=2.1.5\nDISTRIBUTOR="YNU Systems"\n'
+        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.1.7"\nID=yumnei\n'
+        'VERSION_ID=2.1.7\nDISTRIBUTOR="YNU Systems"\n'
     ),
     "etc/hostname": "yumnei\n",
     "etc/raexers": "root\n",
     "etc/passwd": "root:x:0:0:Root:/home/root:/exf/sh\n",
-    "etc/motd": "Yumnei V2.1.5\nDistributed by YNU Systems\n",
+    "etc/motd": "Yumnei V2.1.7\nDistributed by YNU Systems\n",
     "etc/yumnei/system.conf": (
         "# Yumnei system configuration\n"
         "EXECUTABLE_DIRECTORY=/exf\nUSERLAND_DIRECTORY=/ess\n"
