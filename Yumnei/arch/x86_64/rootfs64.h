@@ -20,6 +20,8 @@ int yn_rootfs_mount_media(const char *device,const char *mountpoint);
 int yn_rootfs_unmount_media(void);
 int yn_rootfs_update_from_media(const char *mountpoint);
 int yn_rootfs_list(const char *path,yn_rootfs_visit_fn visit,void *context);
+/* lsblk-style block-device inventory text for dvls. */
+int yn_block_inventory(char *buf,size_t cap);
 const char *yn_rootfs_cwd(void);
 int yn_rootfs_chdir(const char *path);
 #endif

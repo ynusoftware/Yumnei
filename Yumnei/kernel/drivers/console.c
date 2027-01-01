@@ -69,6 +69,16 @@ void console_clear(void)
     update_cursor();
 }
 
+/* Move the hardware cursor without touching any cells (line editing). */
+void console_cursor_move(int cells)
+{
+    int pos = (int)cursor_pos + cells;
+    if (pos < 0) pos = 0;
+    if (pos >= (int)VGA_CELLS) pos = (int)VGA_CELLS - 1;
+    cursor_pos = (uint16_t)pos;
+    update_cursor();
+}
+
 static void console_putc(char c)
 {
     if (c == '\n') {

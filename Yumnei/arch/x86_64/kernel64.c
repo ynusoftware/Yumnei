@@ -198,6 +198,7 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
     if (!buffer || capacity < 2u) return -1;
     console_write(prompt);
     size_t length = 0;
+    size_t cursor = 0;
     buffer[0] = 0;
     size_t history_pos = shell_history_count;
     char draft[SHELL_LINE_MAX] = {0};
@@ -234,6 +235,9 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
                 ++history_pos;
             }
 
+            /* History recall replaces the whole line: move to the end
+               first so the erase loop below lands at the line start. */
+            while (cursor < length) console_write_char(buffer[cursor++]);
             size_t old_length = length;
             for (size_t i = 0; i < old_length; ++i) console_write("\b \b");
             if (history_pos == shell_history_count) {
@@ -244,28 +248,73 @@ static int read_shell_command(const char *prompt, char *buffer, size_t capacity)
                 memcpy(buffer, shell_history[slot], strlen(shell_history[slot]) + 1u);
             }
             length = strlen(buffer);
+            cursor = length;
             console_write(buffer);
             continue;
         }
 
+        if (key == KEY_LEFT) {
+            if (cursor > 0u) { console_cursor_move(-1); --cursor; }
+            continue;
+        }
+        if (key == KEY_RIGHT) {
+            if (cursor < length) { console_cursor_move(1); ++cursor; }
+            continue;
+        }
+        if (key == KEY_HOME) {
+            console_cursor_move(-(int)cursor);
+            cursor = 0;
+            continue;
+        }
+        if (key == KEY_END) {
+            while (cursor < length) console_write_char(buffer[cursor++]);
+            continue;
+        }
+
         if (key == 8 || key == 127) {
-            if (length != 0u) {
+            if (cursor > 0u) {
+                for (size_t i = cursor - 1u; i + 1u < length; ++i)
+                    buffer[i] = buffer[i + 1u];
                 --length;
                 buffer[length] = 0;
-                console_write("\b \b");
+                --cursor;
+                console_cursor_move(-1);
+                for (size_t i = cursor; i < length; ++i) console_write_char(buffer[i]);
+                console_write_char(' ');
+                console_cursor_move(-((int)(length - cursor) + 1));
+            }
+            continue;
+        }
+
+        if (key == KEY_DELETE) {
+            if (cursor < length) {
+                for (size_t i = cursor; i + 1u < length; ++i)
+                    buffer[i] = buffer[i + 1u];
+                --length;
+                buffer[length] = 0;
+                for (size_t i = cursor; i < length; ++i) console_write_char(buffer[i]);
+                console_write_char(' ');
+                console_cursor_move(-((int)(length - cursor) + 1));
             }
             continue;
         }
 
         if (key >= 32 && key < 127 && length < capacity - 1u) {
-            buffer[length++] = (char)key;
+            for (size_t i = length; i > cursor; --i)
+                buffer[i] = buffer[i - 1u];
+            buffer[cursor] = (char)key;
+            ++length;
             buffer[length] = 0;
+            ++cursor;
             console_write_char((char)key);
+            for (size_t i = cursor; i < length; ++i) console_write_char(buffer[i]);
+            console_cursor_move(-(int)(length - cursor));
         }
     }
 }
 
 #include "accounts64.h"
+#include "tls64.h"
 
 static void shell_login(void)
 {
@@ -478,7 +527,7 @@ static void shell_loop(void)
     }
 }
 void kernel64_main(uint32_t multiboot_magic,uint32_t multiboot_info){
-    console_init();keyboard_init();console_write("\nYumnei V2.1.7\nDistributed by YNU Systems\n");
+    console_init();keyboard_init();console_write("\nYumnei V2.2.9\nDistributed by YNU Systems\n");
     console_write("Yumnei: entered x86-64 long mode.\n");
     if(multiboot_magic!=MB2_BOOT_MAGIC){console_write("Yumnei: fatal: invalid Multiboot2 boot magic.\n");for(;;)__asm__ volatile("cli; hlt");}
     console_write("Yumnei: Multiboot2 handoff verified.\n");

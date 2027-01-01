@@ -151,3 +151,4 @@ static int transfer(uint64_t lba,uint32_t count,void *buffer,int write){
 }
 int yn_ata64_read(uint64_t lba,uint32_t count,void *buffer){return transfer(lba,count,buffer,0);}
 int yn_ata64_write(uint64_t lba,uint32_t count,const void *buffer){return transfer(lba,count,(void*)buffer,1);}
+int yn_ata64_using_ahci(void){return selected_is_ahci;}

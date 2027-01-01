@@ -45,6 +45,8 @@ static void a_pause(void) { __asm__ volatile("pause"); }
 #define TFD_BSY (1u << 7)
 #define IS_TFES (1u << 30)
 #define SIG_SATA 0x00000101u
+#define SIG_ATAPI 0xeb140101u
+#define ATA_CMD_PACKET 0xa0u
 
 #define FIS_TYPE_REG_H2D 0x27u
 #define ATA_CMD_READ_DMA_EXT 0x25u
@@ -68,6 +70,9 @@ static volatile uint8_t *ahci_mmio;
 static struct ahci_port_mem ahci_mem[AHCI_MAX_PORTS];
 static struct ahci_disk_info ahci_disks[AHCI_MAX_PORTS];
 static int ahci_disk_count;
+static struct ahci_port_mem ahci_atapi_mem[AHCI_MAX_PORTS];
+static int ahci_atapi_port[AHCI_MAX_PORTS];
+static int ahci_atapi_count;
 static int ahci_init_done;
 static int ahci_init_rc = -1;
 
@@ -198,6 +203,91 @@ static int ahci_identify_port(int slot, uint16_t identify[256])
     return 0;
 }
 
+/* Issue one 12/16-byte ATAPI packet (device->host data) on an ATAPI port. */
+static int ahci_atapi_issue(int index, const uint8_t cdb[16],
+                            void *buf, uint32_t buf_len)
+{
+    if (index < 0 || index >= ahci_atapi_count) return -1;
+    int hba_port = ahci_atapi_port[index];
+    struct ahci_port_mem *mem = &ahci_atapi_mem[index];
+    uint32_t base = PORT_REGS(hba_port);
+    uint32_t prdtl = buf_len ? (buf_len + 65535u) / 65536u : 0;
+    if (prdtl > 1u) return -1; /* CD reads are one 2048-byte sector here */
+
+    uint32_t *hdr = mem->cmd_list[0];
+    memset(hdr, 0, 32);
+    /* CFL=5 dwords, A=1 (ATAPI), C=1, PRDTL. W=0 (device to host). */
+    hdr[0] = 5u | (1u << 5) | (1u << 10) | (prdtl << 16);
+    hdr[2] = (uint32_t)phys_of(mem->cmd_table);
+    hdr[3] = (uint32_t)(phys_of(mem->cmd_table) >> 32);
+
+    memset(mem->cmd_table, 0, 0x80u + prdtl * 16u);
+    uint8_t *fis = mem->cmd_table;
+    fis[0] = FIS_TYPE_REG_H2D;
+    fis[1] = 0x80u;          /* C = command */
+    fis[2] = ATA_CMD_PACKET;  /* 0xA0 */
+    fis[3] = 0x01u;           /* Features: DMA */
+    /* ATAPI packet command block lives at command-table offset 0x40. */
+    memcpy(mem->cmd_table + 0x40, cdb, 16);
+    if (prdtl) {
+        uint8_t *prdt = mem->cmd_table + 0x80;
+        uint32_t *e = (uint32_t *)prdt;
+        uint64_t addr = phys_of(buf);
+        e[0] = (uint32_t)addr;
+        e[1] = (uint32_t)(addr >> 32);
+        e[2] = 0;
+        e[3] = (buf_len - 1u) | (1u << 31);
+    }
+    ahci_barrier();
+    ahci_wr(base + PxIS, 0xffffffffu);
+    ahci_wr(base + PxCI, 1u);
+    for (uint64_t i = 0; i < 100000000ull; ++i) {
+        if (!(ahci_rd(base + PxCI) & 1u)) break;
+        if ((ahci_rd(base + PxTFD) & TFD_ERR) ||
+            (ahci_rd(base + PxIS) & IS_TFES)) {
+            ahci_wr(base + PxSERR, 0xffffffffu);
+            ahci_wr(base + PxIS, 0xffffffffu);
+            return -1;
+        }
+        if (i + 1u == 100000000ull) return -1;
+        a_pause();
+    }
+    if ((ahci_rd(base + PxTFD) & TFD_ERR) || (ahci_rd(base + PxIS) & IS_TFES))
+        return -1;
+    return 0;
+}
+int yn_ahci_atapi_read_sectors(int index, uint32_t lba, uint32_t count, void *buf)
+{
+    if (index < 0 || index >= ahci_atapi_count || !buf || !count) return -1;
+    uint8_t *out = buf;
+    while (count) {
+        uint32_t batch = count > 16u ? 16u : count; /* <=32 KiB per packet */
+        uint8_t cdb[16] = {0};
+        cdb[0] = 0x28; /* READ(10) */
+        cdb[2] = (uint8_t)(lba >> 24);
+        cdb[3] = (uint8_t)(lba >> 16);
+        cdb[4] = (uint8_t)(lba >> 8);
+        cdb[5] = (uint8_t)lba;
+        cdb[7] = (uint8_t)(batch >> 8);
+        cdb[8] = (uint8_t)batch;
+        if (ahci_atapi_issue(index, cdb, out, batch * 2048u) != 0) return -1;
+        out += batch * 2048u;
+        lba += batch;
+        count -= batch;
+    }
+    return 0;
+}
+int yn_ahci_atapi_count(void)
+{
+    (void)yn_ahci_init();
+    return ahci_atapi_count;
+}
+int yn_ahci_disk_count(void)
+{
+    (void)yn_ahci_init();
+    return ahci_disk_count;
+}
+
 int yn_ahci_init(void)
 {
     if (ahci_init_done) return ahci_init_rc;
@@ -218,12 +308,36 @@ int yn_ahci_init(void)
     uint32_t cap = ahci_rd(HBA_CAP);
     int staggered = (cap & (1u << 27)) != 0;
     ahci_disk_count = 0;
-    for (uint32_t port = 0; port < 32u && ahci_disk_count < AHCI_MAX_PORTS; ++port) {
+    ahci_atapi_count = 0;
+    for (uint32_t port = 0; port < 32u; ++port) {
         if (!(implemented & (1u << port))) continue;
         uint32_t base = PORT_REGS(port);
-        /* Only SATA devices: signature 0x00000101 and link established. */
-        if (ahci_rd(base + PxSIG) != SIG_SATA) continue;
         if ((ahci_rd(base + PxSSTS) & 0xfu) != 3u) continue;
+        uint32_t sig = ahci_rd(base + PxSIG);
+        /* SATA optical (ATAPI) port: start it with its own command memory. */
+        if (sig == SIG_ATAPI && ahci_atapi_count < AHCI_MAX_PORTS) {
+            int ai = ahci_atapi_count;
+            struct ahci_port_mem *amem = &ahci_atapi_mem[ai];
+            memset(amem, 0, sizeof(*amem));
+            ahci_atapi_port[ai] = (int)port;
+            ahci_wr(base + PxCMD, ahci_rd(base + PxCMD) & ~CMD_ST);
+            ahci_wr(base + PxCLB, (uint32_t)phys_of(amem->cmd_list));
+            ahci_wr(base + PxCLBU, (uint32_t)(phys_of(amem->cmd_list) >> 32));
+            ahci_wr(base + PxFB, (uint32_t)phys_of(amem->fis));
+            ahci_wr(base + PxFBU, (uint32_t)(phys_of(amem->fis) >> 32));
+            ahci_wr(base + PxIE, 0);
+            ahci_wr(base + PxSERR, 0xffffffffu);
+            ahci_wr(base + PxIS, 0xffffffffu);
+            uint32_t acmd = ahci_rd(base + PxCMD) | CMD_FRE | CMD_POD;
+            if (staggered) acmd |= CMD_SUD;
+            ahci_wr(base + PxCMD, acmd | CMD_ST);
+            (void)ahci_spin_until(base + PxTFD, TFD_BSY, 0);
+            ahci_atapi_count++;
+            continue;
+        }
+        /* ATA hard disk: signature 0x00000101. */
+        if (sig != SIG_SATA) continue;
+        if (ahci_disk_count >= AHCI_MAX_PORTS) continue;
         struct ahci_port_mem *mem = &ahci_mem[ahci_disk_count];
         memset(mem, 0, sizeof(*mem));
         ahci_disks[ahci_disk_count].hba_port = (int)port;
@@ -312,4 +426,42 @@ int yn_ahci_read(int slot, uint64_t lba, uint32_t count, void *buffer)
 int yn_ahci_write(int slot, uint64_t lba, uint32_t count, const void *buffer)
 {
     return ahci_transfer(slot, lba, count, (void *)buffer, 1);
+}
+static void ahci_diag_puts(char **p, char *end, const char *s)
+{
+    while (*s && *p < end - 1) { **p = *s++; (*p)++; }
+}
+static void ahci_diag_hex32(char **p, char *end, uint32_t v)
+{
+    static const char hexd[] = "0123456789abcdef";
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        if (*p < end - 1) { **p = hexd[(v >> shift) & 15u]; (*p)++; }
+    }
+}
+int yn_ahci_diag(char *out, size_t cap)
+{
+    if (!out || cap < 32u) return -1;
+    char *p = out;
+    char *end = out + cap;
+    if (yn_ahci_init() != 0 && !ahci_mmio) {
+        ahci_diag_puts(&p, end, "ahci: none\n");
+        *p = 0;
+        return (int)(p - out);
+    }
+    uint32_t implemented = ahci_rd(HBA_PI);
+    for (uint32_t port = 0; port < 32u; ++port) {
+        if (!(implemented & (1u << port))) continue;
+        uint32_t base = PORT_REGS(port);
+        ahci_diag_puts(&p, end, "ahci");
+        /* port number in decimal (single/double digit) */
+        if (port >= 10u && p < end - 1) *p++ = (char)('0' + port / 10u);
+        if (p < end - 1) *p++ = (char)('0' + port % 10u);
+        ahci_diag_puts(&p, end, " sig=");
+        ahci_diag_hex32(&p, end, ahci_rd(base + PxSIG));
+        ahci_diag_puts(&p, end, " ssts=");
+        ahci_diag_hex32(&p, end, ahci_rd(base + PxSSTS));
+        ahci_diag_puts(&p, end, "\n");
+    }
+    *p = 0;
+    return (int)(p - out);
 }

@@ -1,6 +1,7 @@
 #include "rootfs64.h"
 #include "ata64.h"
 #include "media64.h"
+#include "ahci64.h"
 #include "../../kernel/fs/ext2.h"
 #include "../../kernel/fs/iso9660.h"
 #include "../../kernel/fs/fat.h"
@@ -131,7 +132,17 @@ int yn_rootfs_mount_media(const char *device, const char *mountpoint)
     if (mountpoint_rejected(mount_full)) return -4;
     struct yn_ext2_inode mount_inode;
     if (yn_ext2_lookup(&rootfs, mount_full, &mount_inode, NULL) != 0 ||
-        (mount_inode.mode & 0xf000u) != 0x4000u) return -4;
+        (mount_inode.mode & 0xf000u) != 0x4000u) {
+        /* Convenience: auto-create a missing single-level mount point under
+           /mnt (e.g. /mnt/cd) so users need not run dircrt first. */
+        if (!strncmp(mount_full, "/mnt/", 5) && !strchr(mount_full + 5, '/')) {
+            if (yn_rootfs_mkdir(mount_full) != 0) return -4;
+            if (yn_ext2_lookup(&rootfs, mount_full, &mount_inode, NULL) != 0 ||
+                (mount_inode.mode & 0xf000u) != 0x4000u) return -4;
+        } else {
+            return -4;
+        }
+    }
     yn_media_read_fn reader = NULL;
     void *context = NULL;
     int kind = 0;
@@ -188,6 +199,47 @@ static int update_collect(void *opaque, const char *name, uint32_t size)
     return 0;
 }
 static uint8_t updater_buffer[65536];
+/* Files owned by ypt-installed packages: an OS update must leave them
+   byte-identical instead of overwriting them with the media versions. */
+static char upd_keep[256][256];
+static unsigned upd_keep_count;
+static int upd_is_kept(const char *target){
+    const char *rel=target[0]=='/'?target+1:target;
+    if(!strcmp(rel,"var/lib/ypt/installed.json"))return 1;
+    for(unsigned i=0;i<upd_keep_count;i++)
+        if(!strcmp(upd_keep[i],rel))return 1;
+    return 0;
+}
+static void upd_load_keep_list(void){
+    static char db[32768];
+    size_t size=0;
+    upd_keep_count=0;
+    if(yn_rootfs_read("/var/lib/ypt/installed.json",db,sizeof(db)-1u,&size)!=0)return;
+    db[size]=0;
+    const char *p=db,*end=db+size;
+    while(p<end){
+        const char *hit=NULL;
+        for(const char *q=p;q+7u<=end;q++)
+            if(!memcmp(q,"\"files\"",7u)){hit=q;break;}
+        if(!hit)return;
+        p=hit+7;
+        while(p<end&&*p!='[')p++;
+        if(p>=end)return;
+        p++;
+        while(p<end&&*p!=']'){
+            while(p<end&&(*p==' '||*p=='\t'||*p=='\n'||*p=='\r'||*p==','))p++;
+            if(p>=end||*p==']')break;
+            if(*p!='"'){p++;continue;}
+            p++;
+            unsigned at=0;
+            while(p<end&&*p!='"'&&at+1u<sizeof(upd_keep[0]))upd_keep[upd_keep_count][at++]=*p++;
+            if(p<end&&*p=='"')p++;
+            upd_keep[upd_keep_count][at]=0;
+            if(at&&upd_keep_count<256u)upd_keep_count++;
+        }
+        if(p<end&&*p==']')p++;
+    }
+}
 static int update_copy_directory(const char *source_path, const char *target_path,
                                  unsigned depth)
 {
@@ -217,6 +269,7 @@ static int update_copy_directory(const char *source_path, const char *target_pat
         } else {
             size_t rel_n = strlen(relative);
             (void)mount_n; (void)rel_n;
+            if (upd_is_kept(target)) continue; /* ypt-owned: leave untouched */
             size_t size = 0;
             if (yn_rootfs_read(source, updater_buffer, sizeof(updater_buffer), &size) != 0)
                 continue; /* larger than the bounce buffer, or unreadable */
@@ -231,6 +284,7 @@ int yn_rootfs_update_from_media(const char *mountpoint)
     char mounted_path[YN_EXT2_PATH_MAX];
     if (normalize(mountpoint, mounted_path, sizeof(mounted_path)) != 0 ||
         strcmp(mounted_path, media_mount) != 0) return -1;
+    upd_load_keep_list();
     static const char *const system_dirs[] = {"exf", "ess", "etc", "var"};
     for (unsigned i = 0; i < sizeof(system_dirs) / sizeof(system_dirs[0]); ++i) {
         char source_dir[YN_EXT2_PATH_MAX], target_dir[YN_EXT2_PATH_MAX];
@@ -382,8 +436,160 @@ static int ext2_visit(void *opaque,const struct yn_ext2_dirent *entry){
     if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))return 0;
     return ctx->visit(ctx->context,entry->name,0);
 }
+/* ================= block inventory + /ydv device namespace =================
+   Synthesized view of live block devices (like /dev + lsblk). Nodes are not
+   ext2 files: listing/existence are virtual; mntu accepts /ydv/cd0 etc. */
+struct yn_block_node {
+    char name[16];
+    char kind[10];
+    uint64_t sectors;
+    char detail[40];
+};
+#define YN_BLOCK_MAX 24
+static struct yn_block_node block_nodes[YN_BLOCK_MAX];
+static unsigned block_node_count;
+static uint8_t block_mbr[512];
+
+static void block_copy(char *dst,unsigned cap,const char *src){
+    unsigned i=0;
+    while(src[i]&&i+1u<cap){dst[i]=src[i];i++;}
+    dst[i]=0;
+}
+static void block_add(const char *name,const char *kind,uint64_t sectors,const char *detail){
+    if(block_node_count>=YN_BLOCK_MAX)return;
+    struct yn_block_node *n=&block_nodes[block_node_count++];
+    block_copy(n->name,sizeof(n->name),name);
+    block_copy(n->kind,sizeof(n->kind),kind);
+    n->sectors=sectors;
+    block_copy(n->detail,sizeof(n->detail),detail?detail:"");
+}
+static const char *block_part_type(uint8_t t){
+    switch(t){
+        case 0x83: return "linux";
+        case 0x0e: case 0x0c: case 0x0b: case 0x06: case 0x01: return "fat";
+        case 0x05: case 0x0f: case 0x85: return "extended";
+        case 0x82: return "swap";
+        default: return "other";
+    }
+}
+static uint32_t block_u32le(const uint8_t *p){
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static void block_add_partitions(const char *disk,
+                                 int (*read_sector)(uint32_t lba,void *buf)){
+    if(read_sector(0,block_mbr)!=0)return;
+    if(block_mbr[510]!=0x55||block_mbr[511]!=0xaa)return;
+    for(unsigned i=0;i<4u;i++){
+        const uint8_t *e=block_mbr+446u+i*16u;
+        uint8_t type=e[4];
+        if(!type)continue;
+        uint32_t lba=block_u32le(e+8),sec=block_u32le(e+12);
+        char name[16],detail[40];
+        unsigned n=0;
+        while(disk[n]&&n+2u<sizeof(name)){name[n]=disk[n];n++;}
+        name[n++]=(char)('1'+i);name[n]=0;
+        const char *tn=block_part_type(type);
+        unsigned d=0;
+        const char *pre="part ";
+        while(*pre&&d+1u<sizeof(detail))detail[d++]=*pre++;
+        while(*tn&&d+1u<sizeof(detail))detail[d++]=*tn++;
+        const char *mid=" lba=";
+        while(*mid&&d+12u<sizeof(detail))detail[d++]=*mid++;
+        char num[12];unsigned rn=0;uint32_t v=lba;
+        if(!v)num[rn++]='0';
+        while(v){num[rn++]=(char)('0'+v%10u);v/=10u;}
+        while(rn&&d+1u<sizeof(detail))detail[d++]=num[--rn];
+        detail[d]=0;
+        block_add(name,"part",sec,detail);
+    }
+}
+static int block_scan_ahci_slot; /* used by block_ahci_read0 */
+static int block_ide_read0(uint32_t lba,void *buf){
+    (void)lba;
+    return yn_ata64_read(0,1,buf);
+}
+static int block_ahci_read0(uint32_t lba,void *buf){
+    (void)lba;
+    return yn_ahci_read(block_scan_ahci_slot,0,1,buf);
+}
+static void block_scan(void){
+    block_node_count=0;
+    /* IDE primary-master root disk (the stateful ata64 driver owns it). */
+    if(!yn_ata64_using_ahci()&&yn_ata64_sector_count()>0){
+        block_add("hda","disk",yn_ata64_sector_count(),"ATA disk");
+        block_add_partitions("hda",block_ide_read0);
+    }
+    /* AHCI/SATA disks (multi-port safe). */
+    int nd=yn_ahci_disk_count();
+    for(int s=0;s<nd&&s<6;s++){
+        uint64_t sectors=0;int l48=0;char model[41];
+        model[0]=0;
+        yn_ahci_identify_slot(s,&sectors,&l48,model);
+        char name[8];name[0]='s';name[1]='d';name[2]=(char)('a'+s);name[3]=0;
+        block_add(name,"disk",sectors,model[0]?model:"SATA disk");
+        block_scan_ahci_slot=s;
+        block_add_partitions(name,block_ahci_read0);
+    }
+    if(yn_media_cd_present())block_add("cd0","rom",0,"ATAPI CD/DVD");
+    if(yn_media_usb_present())block_add("usb0","usb",0,"USB Mass Storage");
+}
+static void block_put_str(char **p,size_t *left,const char *s){
+    while(*s&&*left>1){**p=*s++;(*p)++;(*left)--;}
+}
+static void block_put_u64(char **p,size_t *left,uint64_t v){
+    char rev[24];unsigned n=0;
+    if(!v)rev[n++]='0';
+    while(v){rev[n++]=(char)('0'+v%10u);v/=10u;}
+    while(n&&*left>1){**p=rev[--n];(*p)++;(*left)--;}
+}
+int yn_block_inventory(char *out,size_t cap){
+    if(!out||cap<64)return -1;
+    block_scan();
+    char *p=out;size_t left=cap;
+    block_put_str(&p,&left,"NAME     TYPE  SIZE        DETAIL\n");
+    for(unsigned i=0;i<block_node_count;i++){
+        const struct yn_block_node *n=&block_nodes[i];
+        block_put_str(&p,&left,n->name);
+        unsigned pad=9-(unsigned)strlen(n->name);
+        while(pad--&&left>1){*p++=' ';left--;}
+        block_put_str(&p,&left,n->kind);
+        unsigned kp=5-(unsigned)strlen(n->kind);
+        while(kp--&&left>1){*p++=' ';left--;}
+        if(n->sectors){
+            uint64_t mib=n->sectors/2048u;
+            block_put_u64(&p,&left,mib);
+            block_put_str(&p,&left,"MiB");
+            unsigned used=0;uint64_t t=mib;do{used++;t/=10;}while(t);
+            unsigned width=used+3;
+            while(width<12&&left>1){*p++=' ';left--;width++;}
+        }else{
+            block_put_str(&p,&left,"-           ");
+        }
+        block_put_str(&p,&left,n->detail);
+        if(left>1){*p++='\n';left--;}
+    }
+    if(left<1)return -1;
+    *p=0;
+    return (int)(p-out);
+}
+static int ydv_is_path(const char *full){
+    if(!strcmp(full,"/ydv"))return 1;
+    if(strncmp(full,"/ydv/",5))return 0;
+    const char *name=full+5;
+    block_scan();
+    for(unsigned i=0;i<block_node_count;i++)
+        if(!strcmp(block_nodes[i].name,name))return 1;
+    return 0;
+}
+
 int yn_rootfs_list(const char *path,yn_rootfs_visit_fn visit,void *context){
     if(!mounted||!visit)return -1;char full[YN_EXT2_PATH_MAX];if(normalize(path,full,sizeof(full))!=0)return -1;
+    if(!strcmp(full,"/ydv")){
+        block_scan();
+        for(unsigned i=0;i<block_node_count;i++)
+            if(visit(context,block_nodes[i].name,0)!=0)return -1;
+        return 0;
+    }
 {
         char relative[YN_EXT2_PATH_MAX];
         int in_media = media_relative(full, relative, sizeof(relative));
@@ -438,7 +644,8 @@ if (mounted && normalize(path, full, sizeof(full)) == 0) {
         }
     }
     return mounted&&normalize(path,full,sizeof(full))==0&&
-           (device_path(full)||yn_ext2_lookup(&rootfs,full,&inode,NULL)==0);
+           (device_path(full)||ydv_is_path(full)||
+            yn_ext2_lookup(&rootfs,full,&inode,NULL)==0);
 }
 
 int yn_rootfs_mkdir(const char *path){

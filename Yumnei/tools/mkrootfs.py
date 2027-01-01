@@ -10,18 +10,24 @@ DIRECTORIES = (
     "boot/grub", "dev", "etc/ypt/repos.d", "etc/yumnei", "exf",
     "home/root", "mnt", "proc", "sys", "tmp", "var/cache/ypt/packages",
     "var/lib/ypt", "var/log", "var/run", "ess/bin", "ess/include",
-    "ess/lib", "ess/share", "ess/share/man", "ess/src",
+    "ess/lib", "ess/share", "ess/share/man", "ess/share/ca-certificates", "ess/src",
 )
 
 FILES = {
     "etc/os-release": (
-        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.1.7"\nID=yumnei\n'
-        'VERSION_ID=2.1.7\nDISTRIBUTOR="YNU Systems"\n'
+        'NAME=Yumnei\nPRETTY_NAME="Yumnei V2.2.9"\nID=yumnei\n'
+        'VERSION_ID=2.2.9\nDISTRIBUTOR="YNU Systems"\n'
     ),
     "etc/hostname": "yumnei\n",
+    "etc/resolv.conf": (
+        "# Yumnei nameservers (edit with: raex dns <ip1> [ip2])\n"
+        "# Cloudflare DNS; DHCP/gateway/VBox resolvers are fallbacks.\n"
+        "nameserver 1.1.1.1\n"
+        "nameserver 1.0.0.1\n"
+    ),
     "etc/raexers": "root\n",
     "etc/passwd": "root:x:0:0:Root:/home/root:/exf/sh\n",
-    "etc/motd": "Yumnei V2.1.7\nDistributed by YNU Systems\n",
+    "etc/motd": "Yumnei V2.2.9\nDistributed by YNU Systems\n",
     "etc/yumnei/system.conf": (
         "# Yumnei system configuration\n"
         "EXECUTABLE_DIRECTORY=/exf\nUSERLAND_DIRECTORY=/ess\n"
@@ -76,12 +82,20 @@ MANUALS = {
     "wp": ("wp [-n] [-f] <path>", "Remove. -n skips the prompt, -f removes recursively."),
     "cfl": ("cfl <source> <destination> | cfl <source>... <directory>",
             "Copy a file like cp. A directory destination keeps the source name; multiple sources require a directory. Directories are not copied recursively."),
+    "rnv": ("rnv <source> <destination>",
+            "Move or rename a file or directory like mv. Directories are copied recursively then removed."),
+    "glp": ("glp [-i] <pattern> <file>...",
+            "Print lines matching a literal pattern like grep. -i ignores case. Exit 0 if any line matched."),
+    "dvls": ("dvls", "List block devices and partitions like lsblk; device nodes are under /ydv (cd0, usb0, hda, ...)."),
+    "cdchk": ("cdchk", "Print raw IDE signature bytes and AHCI port signatures/link state for optical-drive debugging."),
+    "dns": ("dns [primary-ip] [secondary-ip]",
+            "Show /etc/resolv.conf, or set up to two nameservers (root via raex). Example: raex dns 1.1.1.1 1.0.0.1 for Cloudflare."),
     "chkif": ("chkif <name>",
               "Check whether /exf/<name>.yex exists; prints its path or 'no <name>.yex in /exf'. ckif is an alias."),
     "wrtf": ("wrtf <file>", "Edit or create a text file."),
-    "fetin": ("fetin <http-url> [file]", "Download over HTTP. HTTPS is not supported."),
+    "fetin": ("fetin <http(s)-url> [file]", "Download over HTTP or HTTPS (DNS names and DHCP are automatic). HTTPS is verified against /ess/share/ca-certificates/yumnei-ca-bundle.pem."),
     "yex": ("yex [run|verify|info] <file>", "Run or check a YEX program."),
-    "ypt": ("ypt [status|db|help]", "Inspect package manager state."),
+    "ypt": ("ypt [status|fetch|list|ins|db|help]", "Package manager. fetch downloads pkgdb.list from YumneiPKG over HTTPS; ins <name|file.ypkg> installs locally or auto-fetches from the repository."),
     "status": ("status", "Show memory map, disk and network status."),
     "swusr": ("swusr [user]", "Switch user; default root. Asks for a password if one is registered."),
     "regpw": ("regpw [user]", "Register a password in /etc/userpw. Only root can set another user's."),
@@ -126,15 +140,28 @@ def main() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists() and not args.force:
             parser.error(f"refusing to overwrite existing file: {path}")
-        path.write_text(content, encoding="utf-8")
+        # newline="\n": text files must be LF-only (CRLF renders as ♪ glyphs
+        # at line ends in the VGA editor; see user/wrtf64.h load).
+        path.write_text(content, encoding="utf-8", newline="\n")
     for target, source in COPIES.items():
         path = root / target
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((SOURCE / source).read_bytes())
+    # TLS trust anchors for fetin/ypt HTTPS (Mozilla bundle snapshot in
+    # tools/ca-certificates.pem; refresh it with a reviewed CA bundle).
+    ca_dst = root / "ess/share/ca-certificates/yumnei-ca-bundle.pem"
+    ca_src = SOURCE / "tools/ca-certificates.pem"
+    if ca_src.exists():
+        ca_dst.parent.mkdir(parents=True, exist_ok=True)
+        ca_dst.write_bytes(ca_src.read_bytes())
+    else:
+        ca_dst.parent.mkdir(parents=True, exist_ok=True)
+        ca_dst.write_bytes(b"")
+        print("warning: no tools/ca-certificates.pem; HTTPS verification will fail")
     db_path = root / "var/lib/ypt/installed.json"
     if not db_path.exists():
         db = {"format": "yumnei-ypt-db", "version": 1, "packages": {}}
-        db_path.write_text(json.dumps(db, indent=2) + "\n", encoding="utf-8")
+        db_path.write_text(json.dumps(db, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"created Yumnei root filesystem staging tree at {root}")
     print("includes /exf, /ess, /etc, /var, /home, /dev, /proc and /sys")
     print("this is a staging tree, not a mounted or bootable root filesystem")

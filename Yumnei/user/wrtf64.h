@@ -151,6 +151,14 @@ static void shell_wrtf(const char *argument)
         status = "New File";
         size = 0;
     }
+    /* Normalize CRLF to LF on load: a raw '\r' byte would render as the
+       CP437 eighth-note glyph at end of line and corrupt columns. */
+    {
+        size_t kept = 0;
+        for (size_t i = 0; i < size; ++i)
+            if (wrtf_buffer[i] != '\r') wrtf_buffer[kept++] = wrtf_buffer[i];
+        size = kept;
+    }
     wrtf_length = size;
     wrtf_cursor = wrtf_top = 0;
     int dirty = 0, last_cut = 0, leaving = 0;

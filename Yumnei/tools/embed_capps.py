@@ -44,7 +44,7 @@ def main() -> int:
     text = '\n'.join(pieces)
     if out.exists() and out.read_text() == text:
         return 0
-    out.write_text(text)
+    out.write_text(text, newline="\n")
     return 0
 
 

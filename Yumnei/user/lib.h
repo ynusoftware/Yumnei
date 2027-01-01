@@ -7,7 +7,10 @@ enum { SYS_EXIT, SYS_WRITE, SYS_ARGS, SYS_READ, SYS_SAVE, SYS_LIST, SYS_KEY, SYS
        SYS_CLEAR, SYS_EXISTS, SYS_SCREEN, SYS_EXEC, SYS_COLOR, SYS_STATUS, SYS_MKDIR,
        SYS_REMOVE,
        SYS_MOUNT, SYS_UPDATE,
-       SYS_DOWNLOAD = 18
+       SYS_DOWNLOAD = 18,
+       SYS_YPKG_INSTALL = 19,
+       SYS_BLOCKS = 20,
+       SYS_CDCHK = 21
 };
 static long sys(long n, long a, long b, long c)
 {

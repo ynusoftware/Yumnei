@@ -1,5 +1,6 @@
 /* System calls used by the programs in /exf. Included once by kernel64.c. */
 #include "net64.h"
+#include "ypkg64.h"
 static char exec_args[512];
 static size_t exec_args_size;
 static int exec_argc;
@@ -63,8 +64,50 @@ int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
         while ((key = keyboard_poll_key()) < 0) __asm__ volatile("pause");
         return key;
     }
-    case 7: { /* 0 user, 1 current directory, 2 home */
-        const char *text = a == 0 ? logged_in_user : a == 1 ? yn_rootfs_cwd() : yn_rootfs_home();
+    case 7: { /* 0 user, 1 cwd, 2 home, 3 uptime ms, 4 DNS diagnostics */
+        static char info_text[192];
+        const char *text;
+        if (a == 3) { /* uptime in milliseconds as decimal (for sysfetch) */
+            char rev[20];
+            unsigned rn = 0;
+            uint64_t v = net_ms();
+            if (!v) rev[rn++] = '0';
+            while (v) { rev[rn++] = (char)('0' + v % 10u); v /= 10u; }
+            unsigned at = 0;
+            while (rn) info_text[at++] = rev[--rn];
+            info_text[at] = 0;
+            text = info_text;
+        } else if (a == 4) {
+            /* "srv=a.b.c.d q=N arpfail=N reply=N parsed=N" */
+            unsigned at = 0;
+            const char *pre = "srv=";
+            while (*pre && at + 1u < sizeof(info_text)) info_text[at++] = *pre++;
+            uint32_t s = net_dns_last_server;
+            for (int oct = 3; oct >= 0; --oct) {
+                unsigned v = (s >> (8 * oct)) & 255u;
+                char num[4]; unsigned nn = 0;
+                if (!v) num[nn++] = '0';
+                while (v) { num[nn++] = (char)('0' + v % 10u); v /= 10u; }
+                while (nn && at + 1u < sizeof(info_text)) info_text[at++] = num[--nn];
+                if (oct && at + 1u < sizeof(info_text)) info_text[at++] = '.';
+            }
+            const char *fields[4] = {" q=", " arpfail=", " reply=", " parsed="};
+            uint32_t vals[4] = {net_dns_queries, net_dns_arpfail,
+                                net_dns_replies, net_dns_parsed};
+            for (unsigned f = 0; f < 4u; ++f) {
+                for (const char *p = fields[f]; *p && at + 1u < sizeof(info_text);)
+                    info_text[at++] = *p++;
+                char num[12]; unsigned nn = 0;
+                uint32_t v = vals[f];
+                if (!v) num[nn++] = '0';
+                while (v) { num[nn++] = (char)('0' + v % 10u); v /= 10u; }
+                while (nn && at + 1u < sizeof(info_text)) info_text[at++] = num[--nn];
+            }
+            info_text[at] = 0;
+            text = info_text;
+        } else {
+            text = a == 0 ? logged_in_user : a == 1 ? yn_rootfs_cwd() : yn_rootfs_home();
+        }
         size_t n = strlen(text) + 1u;
         if (n > c || !yn_user_range(b, n)) return -1;
         memcpy((void *)(uintptr_t)b, text, n);
@@ -103,6 +146,16 @@ int64_t yn_syscall(uint64_t number, uint64_t a, uint64_t b, uint64_t c)
         if (!may_access(path, 1)) return -7;
         return net_download(url, path);
     }
+    case 19: /* install a .ypkg package (root only, kernel-verified) */
+        if (user_string(a, path, sizeof(path))) return -1;
+        if (!is_root()) return -6;
+        return ypkg_install(path);
+    case 20: /* block-device inventory text for dvls */
+        if (!yn_user_range(b, c)) return -1;
+        return yn_block_inventory((char *)(uintptr_t)b, (size_t)c);
+    case 21: /* CD/IDE/AHCI probe diagnostics for cdchk */
+        if (!yn_user_range(b, c)) return -1;
+        return yn_cdchk((char *)(uintptr_t)b, (size_t)c);
     default: return -1;
     }
 }
@@ -163,7 +216,7 @@ static char *append_number(char *to, uint64_t v)
 static void write_sys_files(void)
 {
     static char text[256];
-    sys_file("/sys/version", "Yumnei 2.1.7 x86_64\n");
+    sys_file("/sys/version", "Yumnei 2.2.9 x86_64\n");
 
     uint32_t words[13] = {0}, max, b, c, d;
     __asm__ volatile("cpuid" : "=a"(max), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000000u));
@@ -193,8 +246,51 @@ static void write_sys_files(void)
     if (net_init()) {
         sys_file("/sys/network", "unavailable: no supported Ethernet card\n");
     } else if (dhcp()) {
-        sys_file("/sys/network", "e1000: no address (check cable or DHCP)\n");
+        /* Diagnostics: link state, MAC, and DHCP offer/ack/nak counts. */
+        static const char hexd[] = "0123456789abcdef";
+        p = append(text, "e1000: no address (check cable or DHCP) link=");
+        p = append(p, net_link_up ? "up" : "down");
+        p = append(p, " mac=");
+        for (unsigned i = 0; i < 6u; i++) {
+            char octet[3];
+            octet[0] = hexd[net_mac[i] >> 4];
+            octet[1] = hexd[net_mac[i] & 15u];
+            octet[2] = 0;
+            p = append(p, octet);
+            if (i < 5u) p = append(p, ":");
+        }
+        p = append(p, " offers=");
+        p = append_number(p, (uint64_t)net_dhcp_offers);
+        p = append(p, " acks=");
+        p = append_number(p, (uint64_t)net_dhcp_acks);
+        p = append(p, " naks=");
+        p = append_number(p, (uint64_t)net_dhcp_naks);
+        p = append(p, " frames=");
+        p = append_number(p, (uint64_t)net_frames_seen);
+        p = append(p, " udp68=");
+        p = append_number(p, (uint64_t)net_udp68_seen);
+        p = append(p, " status=");
+        {
+            uint32_t status = net_regs ? net_regs[0x0008/4] : 0;
+            for (int shift = 28; shift >= 0; shift -= 4) {
+                char nib[2];
+                nib[0] = hexd[(status >> shift) & 15u];
+                nib[1] = 0;
+                p = append(p, nib);
+            }
+        }
+        append(p, "\n");
+        sys_file("/sys/network", text);
     } else {
-        sys_file("/sys/network", "e1000: connected (DHCP)\n");
+        p = append(text, "e1000: connected (DHCP, DNS ");
+        p = append_number(p, (net_dns >> 24) & 255u);
+        p = append(p, ".");
+        p = append_number(p, (net_dns >> 16) & 255u);
+        p = append(p, ".");
+        p = append_number(p, (net_dns >> 8) & 255u);
+        p = append(p, ".");
+        p = append_number(p, net_dns & 255u);
+        append(p, ")\n");
+        sys_file("/sys/network", text);
     }
 }

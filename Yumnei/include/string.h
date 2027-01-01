@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 void *memcpy(void *destination, const void *source, size_t length);
+void *memmove(void *destination, const void *source, size_t length);
 void *memset(void *destination, int value, size_t length);
 int memcmp(const void *left, const void *right, size_t length);
 
@@ -15,5 +16,6 @@ char *strcpy(char *destination, const char *source);
 char *strncpy(char *destination, const char *source, size_t length);
 char *strcat(char *destination, const char *source);
 char *strstr(const char *haystack, const char *needle);
+char *strchr(const char *s, int c);
 
 #endif

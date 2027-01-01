@@ -46,7 +46,7 @@ def main() -> None:
         "dependencies": [],
         "files": ["ess/share/ca-certificates/yumnei-ca-bundle.pem"]
     }
-    (output / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (output / "package.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"created tls-certificates recipe with {len(blocks)} PEM certificates at {output}")
     print("Review the source bundle and its license before publishing this package.")
 

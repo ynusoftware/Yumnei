@@ -15,5 +15,10 @@ enum { YN_MEDIA_CD = 1, YN_MEDIA_USB = 2 };
    context, kind and size set; -2 if no such drive/media is present. */
 int yn_media_open(const char *name, yn_media_read_fn *read, void **context,
                   int *kind, uint32_t *size);
+/* Raw IDE/AHCI optical-drive probe dump for cdchk. */
+int yn_cdchk(char *out, size_t cap);
+/* Presence probes used by dvls / the /ydv device namespace. */
+int yn_media_cd_present(void);
+int yn_media_usb_present(void);
 int yn_media_read(void *context, uint32_t offset, void *buffer, size_t length);
 #endif

@@ -40,7 +40,7 @@ ASM_SOURCES := arch/x86_64/boot64.S arch/x86_64/user_entry64.S
 OBJECTS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(C_SOURCES)) \
            $(patsubst %.S,$(BUILD_DIR)/%.o,$(ASM_SOURCES))
 
-COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wp wrtf cfl chkif ckif raex ypt help yex fetin mntu upd
+COMMANDS := ls cat lsf pwd echo whoami uname clear status dircrt wp wrtf cfl rnv glp dns dvls cdchk chkif ckif raex ypt help yex fetin mntu upd
 USER_CFLAGS := -m64 -std=gnu11 -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-builtin -fno-asynchronous-unwind-tables -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -Wno-unused-function -Os -U_FORTIFY_SOURCE -I. -Iinclude -Iuser
 ifeq ($(INSTALLER_BUILD),1)
 USER_CFLAGS += -DYUMNEI_INSTALLER

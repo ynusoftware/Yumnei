@@ -77,11 +77,11 @@ def install(args: argparse.Namespace) -> None:
     grub_cfg.write_text(
         "set timeout=5\n"
         "set default=0\n"
-        "menuentry 'Yumnei V2.1.7 (experimental x86-64 bootstrap)' {\n"
+        "menuentry 'Yumnei V2.2.9 (experimental x86-64 bootstrap)' {\n"
         "    multiboot2 /boot/yumnei.elf\n"
         "    boot\n"
         "}\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )
 
     result = subprocess.run(

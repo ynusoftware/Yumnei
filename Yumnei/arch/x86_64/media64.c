@@ -4,6 +4,7 @@
    disturbs the ata64 primary-master HDD driver used for the rootfs. */
 #include "media64.h"
 #include "physmap64.h"
+#include "ahci64.h"
 #include <string.h>
 
 static inline void m_outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0,%1" ::"a"(v), "Nd"(p)); }
@@ -118,6 +119,25 @@ static int atapi_read_sector(uint32_t lba)
     cd_dev.cached_lba = lba; cd_dev.cache_valid = 1;
     return 0;
 }
+/* Select a drive and pulse software reset on its channel, after which the
+   device posts its signature (ATAPI 0x14/0xEB) in the LBA mid/high
+   registers. Without SRST, VirtualBox's IDE slave presents stale values
+   (observed: the master's 0x11/0x00), so detection must reset first. */
+static unsigned atapi_slot_signature(uint16_t io, uint16_t ctrl, uint8_t drive,
+                                     unsigned *status_out)
+{
+    m_outb(io + 6u, (uint8_t)(0xa0u | (drive << 4)));
+    atapi_delay400(ctrl);
+    (void)atapi_wait_not_busy(io);
+    m_outb(ctrl, 0x04u); /* SRST assert */
+    for (unsigned i = 0; i < 20000u; ++i) __asm__ volatile("pause");
+    m_outb(ctrl, 0x00u); /* SRST deassert */
+    atapi_delay400(ctrl);
+    (void)atapi_wait_not_busy(io);
+    atapi_delay400(ctrl);
+    if (status_out) *status_out = m_inb(io + 7u);
+    return ((unsigned)m_inb(io + 4u) << 8) | m_inb(io + 5u);
+}
 static int atapi_probe(void)
 {
     static const uint8_t order[4][2] = {{1,0},{1,1},{0,1},{0,0}};
@@ -126,25 +146,20 @@ static int atapi_probe(void)
         uint16_t io = order[k][0] ? 0x170u : 0x1f0u;
         uint16_t ctrl = order[k][0] ? 0x376u : 0x3f6u;
         uint8_t drive = order[k][1];
-        m_outb(io + 6u, (uint8_t)(0xa0u | (drive << 4)));
-        atapi_delay400(ctrl);
-        m_outb(io + 2u, 0); m_outb(io + 3u, 0);
-        uint8_t mid = m_inb(io + 4u), high = m_inb(io + 5u);
-        if (mid != 0x14u || high != 0xebu) continue; /* not ATAPI */
-        uint8_t status = m_inb(io + 7u);
+        unsigned status = 0;
+        unsigned sig = atapi_slot_signature(io, ctrl, drive, &status);
+        if (sig != 0x14ebu) continue; /* not ATAPI */
         if (!status || status == 0xffu) continue;
+        /* The ATAPI signature alone is sufficient to bind the device; the
+           IDENTIFY PACKET PIO read is optional (we never use its data) and
+           treating it as fatal made a working slave CD on the shared primary
+           channel report "no drive" when that one read timed out. */
         cd_dev.io = io; cd_dev.ctrl = ctrl; cd_dev.drive = drive;
-        /* PACKET IDENTIFY (0xA1) confirms an ATAPI device. */
-        if (atapi_wait_not_busy(io) != 0) continue;
-        m_outb(io + 2u, 0); m_outb(io + 3u, 0); m_outb(io + 4u, 0); m_outb(io + 5u, 0);
-        m_outb(io + 7u, 0xa1u);
-        if (atapi_wait_drq(io) != 0) continue;
-        uint16_t identify[256];
-        for (unsigned i = 0; i < 256; ++i) identify[i] = m_inw(io);
-        (void)identify;
         cd_dev.present = 1;
-        if (atapi_tur() != 0) { (void)atapi_request_sense(); if (atapi_tur() != 0) return -2; }
         cd_dev.ready = 1;
+        /* Best-effort media readiness; a failure here must not block open:
+           the first real READ surfaces "no disc" if the tray is empty. */
+        if (atapi_tur() != 0) (void)atapi_request_sense();
         return 0;
     }
     return cd_dev.present ? -2 : -2;
@@ -667,28 +682,141 @@ static int usb_read_bytes(uint32_t offset, void *buffer, size_t length)
     return 0;
 }
 
+/* ---- AHCI/SATA optical byte reader (one cached 2048-byte sector) ---- */
+#define CD_AHCI_CTX 0x100u
+static uint8_t ahci_cd_sector[2048];
+static uint32_t ahci_cd_cached = 0xffffffffu;
+static int ahci_cd_index = -1;
+static int ahci_cd_read_bytes(int index, uint32_t offset, void *buffer, size_t length)
+{
+    uint8_t *out = buffer;
+    while (length) {
+        uint32_t lba = offset / 2048u;
+        uint32_t within = offset % 2048u;
+        if (index != ahci_cd_index || lba != ahci_cd_cached) {
+            if (yn_ahci_atapi_read_sectors(index, lba, 1, ahci_cd_sector) != 0)
+                return -1;
+            ahci_cd_index = index;
+            ahci_cd_cached = lba;
+        }
+        uint32_t chunk = 2048u - within;
+        if (chunk > length) chunk = (uint32_t)length;
+        memcpy(out, ahci_cd_sector + within, chunk);
+        out += chunk;
+        offset += chunk;
+        length -= chunk;
+    }
+    return 0;
+}
+
 /* ================= dispatch ================= */
 int yn_media_read(void *context, uint32_t offset, void *buffer, size_t length)
 {
-    int kind = (int)(uintptr_t)context;
-    if (kind == YN_MEDIA_CD) return cd_read_bytes(offset, buffer, length);
-    if (kind == YN_MEDIA_USB) return usb_read_bytes(offset, buffer, length);
+    uintptr_t ctx = (uintptr_t)context;
+    if (ctx == (uintptr_t)YN_MEDIA_CD) return cd_read_bytes(offset, buffer, length);
+    if (ctx == (uintptr_t)YN_MEDIA_USB) return usb_read_bytes(offset, buffer, length);
+    if (ctx >= CD_AHCI_CTX)
+        return ahci_cd_read_bytes((int)(ctx - CD_AHCI_CTX), offset, buffer, length);
     return -1;
+}
+/* ---- cdchk diagnostics: raw IDE signatures + AHCI port dump ---- */
+static void cdchk_puts(char **p, char *end, const char *s)
+{
+    while (*s && *p < end - 1) { **p = *s++; (*p)++; }
+}
+static void cdchk_hex8(char **p, char *end, unsigned v)
+{
+    static const char hexd[] = "0123456789abcdef";
+    if (*p < end - 1) *(*p)++ = hexd[(v >> 4) & 15u];
+    if (*p < end - 1) *(*p)++ = hexd[v & 15u];
+}
+int yn_cdchk(char *out, size_t cap)
+{
+    if (!out || cap < 64u) return -1;
+    char *p = out;
+    char *end = out + cap;
+    static const char *const names[4] = {"ide1m", "ide1s", "ide2m", "ide2s"};
+    static const uint16_t ios[2] = {0x1f0u, 0x170u};
+    static const uint16_t ctrls[2] = {0x3f6u, 0x376u};
+    for (unsigned ch = 0; ch < 2u; ch++) {
+        for (unsigned dr = 0; dr < 2u; dr++) {
+            uint16_t io = ios[ch];
+            unsigned status = 0;
+            unsigned sig = atapi_slot_signature(io, ctrls[ch], (uint8_t)dr, &status);
+            unsigned mid = sig >> 8, high = sig & 0xffu;
+            cdchk_puts(&p, end, names[ch * 2u + dr]);
+            cdchk_puts(&p, end, " sig=");
+            cdchk_hex8(&p, end, mid);
+            cdchk_hex8(&p, end, high);
+            cdchk_puts(&p, end, " st=");
+            cdchk_hex8(&p, end, status);
+            cdchk_puts(&p, end, "\n");
+        }
+    }
+    cdchk_puts(&p, end, "atapi=");
+    {
+        int ok = atapi_probe() == 0;
+        if (ok) cdchk_puts(&p, end, "yes");
+        else cdchk_puts(&p, end, "no");
+    }
+    cdchk_puts(&p, end, " ahci_atapi=");
+    {
+        int n = yn_ahci_atapi_count();
+        if (n > 0 && p < end - 1) *p++ = (char)('0' + n);
+        else if (p < end - 1) *p++ = '0';
+    }
+    cdchk_puts(&p, end, " usb=");
+    cdchk_puts(&p, end, usb_open() == 0 ? "yes" : "no");
+    cdchk_puts(&p, end, "\n");
+    {
+        /* AHCI port dump appended into the remaining buffer. */
+        unsigned room = (unsigned)(end - p);
+        if (room > 2u) {
+            int used = yn_ahci_diag(p, room);
+            if (used > 0) p += used;
+        }
+    }
+    if (p >= end) p = end - 1;
+    *p = 0;
+    return (int)(p - out);
+}
+
+int yn_media_cd_present(void)
+{
+    return atapi_probe() == 0 || yn_ahci_atapi_count() > 0;
+}
+int yn_media_usb_present(void)
+{
+    return usb_open() == 0;
 }
 int yn_media_open(const char *name, yn_media_read_fn *read, void **context,
                   int *kind, uint32_t *size)
 {
     if (!name || !read || !context || !kind || !size) return -1;
-    if (!strcmp(name, "cd0") || !strcmp(name, "/dev/cd0")) {
+    /* Accept /dev/<node> and the /ydv/<node> device namespace. */
+    if (!strncmp(name, "/ydv/", 5)) name += 5;
+    else if (!strncmp(name, "/dev/", 5)) name += 5;
+    if (!strcmp(name, "cd0")) {
         int rc = atapi_probe();
-        if (rc != 0) return rc;
-        *read = yn_media_read;
-        *context = (void *)(uintptr_t)YN_MEDIA_CD;
-        *kind = YN_MEDIA_CD;
-        *size = 0xffffffffu; /* real bound comes from the filesystem (PVD) */
-        return 0;
+        if (rc == 0) {
+            *read = yn_media_read;
+            *context = (void *)(uintptr_t)YN_MEDIA_CD;
+            *kind = YN_MEDIA_CD;
+            *size = 0xffffffffu; /* real bound comes from the filesystem (PVD) */
+            return 0;
+        }
+        /* No IDE ATAPI drive: try a SATA/AHCI optical port (VirtualBox
+           attaches the CD to the SATA controller by default). */
+        if (yn_ahci_atapi_count() > 0) {
+            *read = yn_media_read;
+            *context = (void *)(uintptr_t)CD_AHCI_CTX;
+            *kind = YN_MEDIA_CD;
+            *size = 0xffffffffu;
+            return 0;
+        }
+        return -2;
     }
-    if (!strcmp(name, "usb0") || !strcmp(name, "/dev/usb0")) {
+    if (!strcmp(name, "usb0")) {
         int rc = usb_open();
         if (rc != 0) return rc;
         *read = yn_media_read;

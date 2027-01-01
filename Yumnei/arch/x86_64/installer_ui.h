@@ -25,10 +25,10 @@ static void password_hash(const char *salt,const char *password,char out[65]);
 #define YI_NEXT   0x41u /* bottom-right Next button: dark blue on bright blue */
 #define YI_HINT   0x23u /* footer hints: cyan on deep navy */
 /* Release version. Bump the patch component for every update
-   (2.1 -> 2.1.1 -> 2.1.2 -> 2.1.3 -> 2.1.4 -> 2.1.5 -> 2.1.6 -> 2.1.7 -> ...); keep the matching strings in
+   (2.1 -> ... -> 2.2.8 -> 2.2.9 -> ...); keep the matching strings in
    tools/mkrootfs.py (/etc/os-release, /etc/motd), kernel64.c,
    syscalls64.h and user/cmd.c in step. */
-#define YI_VERSION "2.1.7"
+#define YI_VERSION "2.2.9"
 
 static inline void yi_out(uint16_t port,uint8_t value){__asm__ volatile("outb %0,%1"::"a"(value),"Nd"(port));}
 static void yi_palette(void){
@@ -452,7 +452,17 @@ static unsigned yi_old_raexers_len;
 static int yi_old_raexers_exists;
 static char yi_preserved_names[16][32];
 static unsigned yi_preserved_count;
-static uint8_t yi_save_scratch[262144];
+static uint8_t yi_save_scratch[1048576];
+/* Package files recorded in the old installed.json, staged the same way
+   as /home so an OS update leaves them byte-identical. */
+#define YI_PKG_SAVE_MAX (4u*1024u*1024u)
+static uint8_t yi_saved_pkg[YI_PKG_SAVE_MAX];
+static unsigned yi_saved_pkg_len;
+static int yi_saved_pkg_ok;
+static unsigned yi_pkg_restored;
+static char yi_old_installed_db[32768];
+static unsigned yi_old_installed_db_len;
+static int yi_old_installed_exists;
 static char yi_list_names[4][64][256];
 static unsigned yi_list_count[4];
 
@@ -529,6 +539,209 @@ static int yi_read_old_file(struct yn_ext2 *fs,const char *path,char *buf,unsign
     *len_out=inode.size;
     return 0;
 }
+static int yi_pkg_append(const char *path,unsigned plen,const uint8_t *data,unsigned dlen){
+    if(yi_saved_pkg_len+5u+plen+dlen>YI_PKG_SAVE_MAX){yi_saved_pkg_ok=0;return -1;}
+    uint8_t *o=yi_saved_pkg+yi_saved_pkg_len;
+    o[0]=(uint8_t)plen;o[1]=(uint8_t)(plen>>8);
+    o[2]=(uint8_t)dlen;o[3]=(uint8_t)(dlen>>8);
+    o[4]=0;
+    memcpy(o+5,path,plen);
+    if(dlen)memcpy(o+5+plen,data,dlen);
+    yi_saved_pkg_len+=5u+plen+dlen;
+    return 0;
+}
+/* Stage every file the old system recorded as package-owned. */
+static void yi_preserve_pkg_files(struct yn_ext2 *fs){
+    if(!yi_old_installed_exists)return;
+    const char *p=yi_old_installed_db;
+    const char *end=p+yi_old_installed_db_len;
+    while(p<end){
+        const char *hit=NULL;
+        for(const char *q=p;q+7u<=end;q++)
+            if(!memcmp(q,"\"files\"",7u)){hit=q;break;}
+        if(!hit)return;
+        p=hit+7;
+        while(p<end&&*p!='[')p++;
+        if(p>=end)return;
+        p++;
+        while(p<end&&*p!=']'){
+            while(p<end&&(*p==' '||*p=='\t'||*p=='\n'||*p=='\r'||*p==','))p++;
+            if(p>=end||*p==']')break;
+            if(*p!='"'){p++;continue;}
+            char pathbuf[512];
+            unsigned at=0;
+            p++;
+            while(p<end&&*p!='"'&&at+1u<sizeof(pathbuf))pathbuf[at++]=*p++;
+            if(p<end&&*p=='"')p++;
+            pathbuf[at]=0;
+            if(!at)continue;
+            char abs_path[600];
+            strcpy(abs_path,"/");
+            strcat(abs_path,pathbuf);
+            struct yn_ext2_inode inode;
+            if(yn_ext2_lookup(fs,abs_path,&inode,NULL)!=0){yi_saved_pkg_ok=0;continue;}
+            if((inode.mode&0xf000u)==0x4000u){yi_saved_pkg_ok=0;continue;}
+            if(inode.size>sizeof(yi_save_scratch)){yi_saved_pkg_ok=0;continue;}
+            if(yn_ext2_read_file(fs,&inode,0,yi_save_scratch,inode.size)!=0){
+                yi_saved_pkg_ok=0;
+                continue;
+            }
+            if(yi_pkg_append(pathbuf,at,yi_save_scratch,inode.size)!=0)return;
+        }
+        if(p<end&&*p==']')p++;
+    }
+}
+static void yi_mkdir_parents_ext2(struct yn_ext2 *fs,const char *abs_path){
+    char prefix[600];
+    unsigned at=0;
+    for(unsigned i=0;abs_path[i];i++){
+        if(at+1u>=sizeof(prefix))return;
+        prefix[at++]=abs_path[i];
+        if(abs_path[i]=='/'&&i>0){
+            prefix[at]=0;
+            struct yn_ext2_inode inode;
+            if(yn_ext2_lookup(fs,prefix,&inode,NULL)==0)continue;
+            char parent[600];
+            strcpy(parent,prefix);
+            char *slash=NULL;
+            for(char *q=parent;*q;q++)if(*q=='/')slash=q;
+            if(!slash)return;
+            const char *name=slash+1;
+            *slash=0;
+            struct yn_ext2_inode pinode;
+            uint32_t pnum=0,created=0;
+            if(yn_ext2_lookup(fs,slash==parent?"/":parent,&pinode,&pnum)!=0)return;
+            (void)yn_ext2_mkdir(fs,pnum,name,&created);
+        }
+    }
+}
+/* Quote-aware matching closing brace for the object starting at *p=='{'. */
+static const char *yi_json_obj_end(const char *p,const char *end){
+    int depth=0,in_str=0,esc=0;
+    for(const char *q=p;q<end;q++){
+        char c=*q;
+        if(in_str){
+            if(esc)esc=0;
+            else if(c=='\\')esc=1;
+            else if(c=='"')in_str=0;
+        }else if(c=='"')in_str=1;
+        else if(c=='{')depth++;
+        else if(c=='}'&&--depth==0)return q+1;
+    }
+    return NULL;
+}
+static int yi_restore_pkg_files(struct yn_ext2 *fs){
+    if(!yi_saved_pkg_ok||!yi_saved_pkg_len)return 0;
+    unsigned off=0;
+    int restored=0;
+    while(off+5u<=yi_saved_pkg_len){
+        unsigned plen=(unsigned)yi_saved_pkg[off]|((unsigned)yi_saved_pkg[off+1u]<<8);
+        unsigned dlen=(unsigned)yi_saved_pkg[off+2u]|((unsigned)yi_saved_pkg[off+3u]<<8);
+        const char *rel=(const char *)(yi_saved_pkg+off+5u);
+        const uint8_t *data=(const uint8_t *)(rel+plen);
+        char relbuf[512],abs_path[600];
+        if(plen>=sizeof(relbuf))return -1;
+        memcpy(relbuf,rel,plen);
+        relbuf[plen]=0;
+        strcpy(abs_path,"/");
+        strcat(abs_path,relbuf);
+        yi_mkdir_parents_ext2(fs,abs_path);
+        if(yi_ext2_write_path(fs,abs_path,(const char *)data,dlen)!=0)return -1;
+        restored++;
+        off+=5u+plen+dlen;
+    }
+    yi_pkg_restored=(unsigned)restored;
+    return 0;
+}
+static void yi_merge_installed_db(struct yn_ext2 *fs){
+    if(!yi_old_installed_exists)return;
+    static char content[32768];
+    unsigned clen=0;
+    {
+        struct yn_ext2_inode inode;
+        if(yn_ext2_lookup(fs,"/var/lib/ypt/installed.json",&inode,NULL)!=0||
+           inode.size>=sizeof(content)||
+           yn_ext2_read_file(fs,&inode,0,content,inode.size)!=0){
+            (void)yi_ext2_write_path(fs,"/var/lib/ypt/installed.json",
+                                     yi_old_installed_db,yi_old_installed_db_len);
+            return;
+        }
+        clen=inode.size;
+    }
+    content[clen]=0;
+    /* locate the packages objects in both databases */
+    const char *old_pkgs=NULL,*new_pkgs=NULL;
+    for(const char *q=yi_old_installed_db;q+10u<=yi_old_installed_db+yi_old_installed_db_len;q++)
+        if(!memcmp(q,"\"packages\"",10u)){old_pkgs=q;break;}
+    for(unsigned i=0;i+10u<=clen;i++)
+        if(!memcmp(content+i,"\"packages\"",10u)){new_pkgs=content+i;break;}
+    if(!old_pkgs||!new_pkgs)return;
+    const char *obrace=old_pkgs;
+    while(obrace<yi_old_installed_db+yi_old_installed_db_len&&*obrace!='{')obrace++;
+    const char *nbrace=new_pkgs;
+    while(nbrace<content+clen&&*nbrace!='{')nbrace++;
+    if(obrace>=yi_old_installed_db+yi_old_installed_db_len||nbrace>=content+clen)return;
+    const char *oend=yi_json_obj_end(obrace,yi_old_installed_db+yi_old_installed_db_len);
+    if(!oend)return;
+    /* insert each old entry whose package name is absent from the new db */
+    const char *p=obrace+1;
+    const char *oobj_end=oend-1; /* points at the closing brace */
+    while(p<oobj_end){
+        while(p<oobj_end&&(*p==' '||*p=='\t'||*p=='\n'||*p=='\r'||*p==','))p++;
+        if(p>=oobj_end)break;
+        if(*p!='"')break;
+        const char *name_start=p+1;
+        const char *q=name_start;
+        while(q<oobj_end&&*q!='"')q++;
+        unsigned name_len=(unsigned)(q-name_start);
+        const char *colon=q;
+        while(colon<oobj_end&&*colon!=':')colon++;
+        const char *vobj=colon;
+        while(vobj<oobj_end&&*vobj!='{')vobj++;
+        if(vobj>=oobj_end)break;
+        const char *vend=yi_json_obj_end(vobj,oobj_end);
+        if(!vend)break;
+        unsigned entry_len=(unsigned)(vend-name_start)+1u;
+        /* already present? */
+        char pat[80];
+        unsigned patlen=0;
+        pat[patlen++]='"';
+        for(unsigned i=0;i<name_len&&patlen+1u<sizeof(pat);i++)pat[patlen++]=name_start[i];
+        pat[patlen++]='"';
+        pat[patlen]=0;
+        int present=0;
+        for(unsigned i=0;i+patlen<=clen;i++)
+            if(!memcmp(content+i,pat,patlen)){present=1;break;}
+        if(!present){
+            const char *nend=yi_json_obj_end(nbrace,content+clen);
+            if(!nend)return;
+            unsigned insert_at=(unsigned)(nend-1-content); /* at closing brace */
+            unsigned probe=insert_at;
+            while(probe>0&&(content[probe-1]==' '||content[probe-1]=='\t'||
+                            content[probe-1]=='\n'||content[probe-1]=='\r'))probe--;
+            int need_comma=!(probe>0&&content[probe-1]=='{');
+            unsigned add=entry_len-1u+(need_comma?1u:0u); /* entry text sans quotes re-added below */
+            (void)add;
+            /* build insertion text: ["name":{...}] with optional comma */
+            static char entrybuf[4096];
+            unsigned en=0;
+            if(need_comma)entrybuf[en++]=',';
+            entrybuf[en++]='"';
+            for(unsigned i=0;i<name_len&&en+1u<sizeof(entrybuf);i++)entrybuf[en++]=name_start[i];
+            entrybuf[en++]='"';
+            for(const char *r=colon;r<vend&&en+1u<sizeof(entrybuf);r++)entrybuf[en++]=*r;
+            entrybuf[en]=0;
+            if(clen+en>=sizeof(content))return;
+            memmove(content+insert_at+en,content+insert_at,clen-insert_at+1u);
+            memcpy(content+insert_at,entrybuf,en);
+            clen+=en;
+            content[clen]=0;
+        }
+        p=vend;
+    }
+    (void)yi_ext2_write_path(fs,"/var/lib/ypt/installed.json",content,clen);
+}
+
 static void yi_preserve_installed(uint32_t start,uint32_t sectors,uint8_t channel,uint8_t drive){
     yi_saved_len=0;
     yi_saved_ok=1;
@@ -537,6 +750,11 @@ static void yi_preserve_installed(uint32_t start,uint32_t sectors,uint8_t channe
     yi_old_raexers_len=0;yi_old_raexers_exists=0;
     yi_preserved_count=0;
     yi_preserved_note[0]=0;
+    yi_saved_pkg_len=0;
+    yi_saved_pkg_ok=1;
+    yi_pkg_restored=0;
+    yi_old_installed_db_len=0;
+    yi_old_installed_exists=0;
     for(unsigned d=0;d<4u;d++)yi_list_count[d]=0;
     yi_target_channel=channel;
     yi_target_drive=drive;
@@ -566,6 +784,10 @@ static void yi_preserve_installed(uint32_t start,uint32_t sectors,uint8_t channe
         yi_old_userpw_exists=1;
     if(yi_read_old_file(&fs,"/etc/raexers",yi_old_raexers,sizeof(yi_old_raexers),&yi_old_raexers_len)==0)
         yi_old_raexers_exists=1;
+    if(yi_read_old_file(&fs,"/var/lib/ypt/installed.json",yi_old_installed_db,
+                        sizeof(yi_old_installed_db),&yi_old_installed_db_len)==0)
+        yi_old_installed_exists=1;
+    yi_preserve_pkg_files(&fs);
     yi_walk_home(&fs,"",0);
 }
 /* The usual starter files every home directory gets, root included. */
@@ -703,14 +925,29 @@ static void yi_restore_preserved(void){
             }
         }
     }
-    if(yi_preserved_count){
+    /* ypt-installed package files + database merge (byte-identical). */
+    (void)yi_restore_pkg_files(&fs);
+    yi_merge_installed_db(&fs);
+    if(yi_preserved_count||yi_pkg_restored){
         char *to=yi_preserved_note;
-        to=yi_append(to,"Existing accounts preserved:");
-        for(unsigned u=0;u<yi_preserved_count;u++){
-            if(to+1u+strlen(yi_preserved_names[u])<yi_preserved_note+sizeof(yi_preserved_note)){
-                *to++=' ';
-                to=yi_append(to,yi_preserved_names[u]);
+        if(yi_preserved_count){
+            to=yi_append(to,"Existing accounts preserved:");
+            for(unsigned u=0;u<yi_preserved_count;u++){
+                if(to+1u+strlen(yi_preserved_names[u])<yi_preserved_note+sizeof(yi_preserved_note)){
+                    *to++=' ';
+                    to=yi_append(to,yi_preserved_names[u]);
+                }
             }
+        }
+        if(yi_pkg_restored){
+            if(yi_preserved_count)to=yi_append(to,";");
+            to=yi_append(to," packages preserved: ");
+            unsigned v=yi_pkg_restored;
+            char rev[12];
+            unsigned rn=0;
+            if(!v)rev[rn++]='0';
+            while(v){rev[rn++]=(char)('0'+v%10u);v/=10u;}
+            while(rn&&to+1u<yi_preserved_note+sizeof(yi_preserved_note))*to++=rev[--rn];
         }
         *to=0;
     }
